@@ -57,16 +57,25 @@
   },
   "ignition_tuning": {
     "gears": [
+      1,
+      2,
+      3,
       4,
-      5
+      5,
+      6
     ],
     "write_sound": "resources/papaleguas.mp3",
     "ready_sound": "resources/closed.wav",
     "pause_sound": "resources/open.wav",
     "resume_sound": "resources/closed.wav",
-    "discard_sound": "resources/open.wav"
+    "discard_sound": "resources/open.wav",
+    "max_tilt_deg": 3.0,
+    "rpm_min": 700,
+    "rpm_max": 6000,
+    "settle_seconds": 4,
+    "min_scenario_seconds": 30
   },
   "gyro": {
-    "port": "/dev/ttyS1"
+    "port": ""
   }
 }
