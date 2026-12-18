@@ -85,7 +85,7 @@ SETTINGS_ON_SCREEN = frozenset({"gyro.port", *(row.setting for row in NUMBER_ROW
 # Settings that exist but are not on this screen yet (they need text entry). The list may only shrink: a new
 # setting ships together with its row (spec app-configuration, "Every setting is on the Settings screen").
 SETTINGS_BACKLOG = frozenset({
-    "connection.port", "connection.baudrate", "connection.mock", "connection.mock_skip_lines",
+    "connection.port", "connection.baudrate", "connection.mock", "connection.mock_skip_lines", "connection.mock_map",
     "alarm.sound",
     "datalog.path", "datalog.mark_sound",
     "dashboard.grid", "dashboard.graph", "dashboard.graph_x_size",

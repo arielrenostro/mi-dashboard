@@ -485,3 +485,26 @@ def test_a_setting_added_without_a_row_would_be_caught():
     cfg.gyro.baudrate = 115200  # what someone adding a setting without its row would do
 
     assert cfg.keys() - SETTINGS_ON_SCREEN - SETTINGS_BACKLOG == {"gyro.baudrate"}
+
+
+# ------------------------------------------------------------------- mock map
+
+def test_mock_map_defaults_to_empty(workdir):
+    """Requirement: Mock map setting / Default."""
+    assert _setup_config().connection.mock_map == ""
+
+
+def test_mock_map_is_read_from_the_file(workdir):
+    """Requirement: Mock map setting / Map file configured."""
+    write_json(workdir / "config.json", {"connection": {"mock_map": "tests/data/mock_map.csv"}})
+
+    assert _setup_config().connection.mock_map == "tests/data/mock_map.csv"
+
+
+def test_mock_map_is_an_exception_to_the_settings_screen(workdir):
+    """Requirement: Mock map setting / Exception to the Settings screen."""
+    from app.ui.settings.screen import SETTINGS_BACKLOG, SETTINGS_ON_SCREEN
+
+    assert "connection.mock_map" in _setup_config().keys()
+    assert "connection.mock_map" in SETTINGS_BACKLOG
+    assert "connection.mock_map" not in SETTINGS_ON_SCREEN

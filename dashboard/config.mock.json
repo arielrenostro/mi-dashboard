@@ -10,6 +10,7 @@
   "connection": {
     "mock": "tests/data/mock_log_stream.csv",
     "mock_skip_lines": 0,
+    "mock_map": "tests/data/mock_map.csv",
     "port": "COM1",
     "baudrate": 115200
   },

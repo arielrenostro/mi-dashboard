@@ -1,9 +1,11 @@
 """Spec: openspec/specs/ecu-connection (Mock replay, Connection status) and app-configuration (mock_skip_lines)."""
+import os
+
 import pytest
 
 import app.ecu_connection.mock_log as mock_module
 from app.ecu_connection.ecu_connection import EcuConnectionStatus
-from app.ecu_connection.mock_log import EcuConnectionMock
+from app.ecu_connection.mock_log import EcuConnectionMock, fixed_maps, parse_map_file
 from app.masterinjection.protocol import EcuCommand
 from app.state.state import vehicle_state
 from tests.conftest import RecordingEmitter
@@ -246,3 +248,176 @@ def test_x02_commands_do_not_affect_the_replay(tmp_path, sleeps):
     mock.run()
 
     assert emitted_numbers(mock) == [1, 2, 3]
+
+
+# ------------------------------------------------------------------- map file
+# Spec: openspec/specs/ecu-connection (Mock map file source / content / fallback) and the
+# modified Mock replay, Mock ignition map and Mock parameter block requirements.
+
+SAMPLE_MAP = os.path.join(os.path.dirname(__file__), "data", "mock_map.csv")
+VALUES = ";".join(str(i) for i in range(1, 17))
+
+
+def write_map(path, text):
+    path.write_text(text)
+    return str(path)
+
+
+def make_mock_with_map(tmp_path, map_file, **kwargs):
+    mock = EcuConnectionMock(write_log(tmp_path / "log.csv", 0), map_file=map_file, **kwargs)
+    mock.emitter = RecordingEmitter()
+    mock.running = True
+    return mock
+
+
+def test_map_file_ve_rows_are_published_by_number(tmp_path, sleeps):
+    """Scenario: Map file configured; Mock map file content / Rows by number."""
+    make_mock_with_map(tmp_path, SAMPLE_MAP).run()
+    ve_map = vehicle_state.get_ve_map()
+
+    assert ve_map[0][:3] == [450, 473, 501]  # #F01 of the file, not the fixed 561
+    assert ve_map[15][:3] == [743, 773, 796]  # #F16 of the file
+
+
+def test_map_file_ignition_rows_are_published_by_number(tmp_path, sleeps):
+    """Scenario: Rows by number (#I03 is row index 2)."""
+    make_mock_with_map(tmp_path, write_map(tmp_path / "m.csv", f"#I03;{VALUES}\n")).run()
+    ignition_map = vehicle_state.get_ignition_map()
+
+    assert ignition_map[2] == list(range(1, 17))
+    assert ignition_map[0] == fixed_maps()["ignition"][0]  # the other rows stay fixed
+
+
+def test_map_file_breakpoints_are_published_and_answered(tmp_path, sleeps):
+    """Scenario: Breakpoints and block (#I20 RPM, #I21 MAP), also in the answers to the commands."""
+    rpm = list(range(100, 1700, 100))
+    map_ = list(range(10, 170, 10))
+    path = write_map(tmp_path / "m.csv", f"#I20;{';'.join(map(str, rpm))}\n#I21;{';'.join(map(str, map_))}\n")
+    mock = make_mock_with_map(tmp_path, path)
+    mock.run()
+    mock.send_command(EcuCommand.RPM_BREAKPOINTS)
+    mock.send_command(EcuCommand.MAP_BREAKPOINTS)
+
+    assert vehicle_state.get_rpm_breakpoints() == rpm
+    assert vehicle_state.get_map_breakpoints() == map_
+    assert mock.emitter.lines[-2:] == [f"#I20;{';'.join(map(str, rpm))}", f"#I21;{';'.join(map(str, map_))}"]
+
+
+def test_map_file_x02_block_answers_the_request(tmp_path):
+    """Scenario: Breakpoints and block; Mock parameter block with a map file."""
+    mock = make_mock_with_map(tmp_path, SAMPLE_MAP)
+    mock.send_command(EcuCommand.PARAMETERS_X02)
+
+    assert mock.emitter.lines == ["#X02;940;670;6;0;117;8000;6100;6300;5;2000;1750;0;1960;2;100;2"]
+
+
+def test_map_file_x02_write_then_request_still_works(tmp_path):
+    """Mock parameter block: a write replaces the block loaded from the file."""
+    mock = make_mock_with_map(tmp_path, SAMPLE_MAP)
+    mock.send_command(EcuCommand.PARAMETERS_X02, list(range(16)))
+    mock.send_command(EcuCommand.PARAMETERS_X02)
+
+    assert mock.emitter.lines == ["#X02;" + ";".join(str(v) for v in range(16))]
+
+
+def test_other_lines_of_the_map_file_change_nothing(tmp_path, sleeps):
+    """Scenario: Other lines ignored (#A, #T, #X01, blank lines)."""
+    text = f"\n#A05;{VALUES}\n#T01;{VALUES}\n#X01;{VALUES}\n#F30;{VALUES}\n#I40;{VALUES}\n\n"
+    make_mock_with_map(tmp_path, write_map(tmp_path / "m.csv", text)).run()
+
+    fixed = fixed_maps()
+    assert vehicle_state.get_ve_map() == fixed["ve"]
+    assert vehicle_state.get_ignition_map() == fixed["ignition"]
+    assert vehicle_state.get_rpm_breakpoints() == fixed["rpm_breakpoints"]
+
+
+def test_empty_setting_keeps_the_fixed_maps(tmp_path, sleeps):
+    """Scenario: Setting empty."""
+    mock = make_mock_with_map(tmp_path, "")
+    mock.run()
+    mock.send_command(EcuCommand.PARAMETERS_X02)
+    fixed = fixed_maps()
+
+    assert vehicle_state.get_ve_map() == fixed["ve"]
+    assert vehicle_state.get_ignition_map() == fixed["ignition"]
+    assert vehicle_state.get_map_breakpoints() == fixed["map_breakpoints"]
+    assert mock.emitter.lines == ["#X02;" + ";".join(str(v) for v in fixed["x02"])]
+
+
+def test_missing_map_file_falls_back_and_the_replay_still_runs(tmp_path, sleeps):
+    """Scenario: File missing (no error reported, the replay runs)."""
+    mock = EcuConnectionMock(write_log(tmp_path / "log.csv", 2), map_file=str(tmp_path / "nope.csv"))
+    mock.emitter = RecordingEmitter()
+    mock.running = True
+    mock.run()
+
+    assert vehicle_state.get_ve_map() == fixed_maps()["ve"]
+    assert emitted_numbers(mock) == [1, 2]
+    assert mock.error_emitter is None
+
+
+def test_map_file_that_is_not_text_falls_back(tmp_path, sleeps):
+    """Scenario: File missing (an unreadable file counts the same)."""
+    path = tmp_path / "m.csv"
+    path.write_bytes(b"\xff\xfe\x00\x80")
+    make_mock_with_map(tmp_path, str(path)).run()
+
+    assert vehicle_state.get_ve_map() == fixed_maps()["ve"]
+
+
+def test_partial_map_file_keeps_the_other_pieces_fixed(tmp_path, sleeps):
+    """Scenario: Partial file (only #F rows)."""
+    text = "".join(f"#F{n:02d};{VALUES}\n" for n in range(1, 17))
+    make_mock_with_map(tmp_path, write_map(tmp_path / "m.csv", text)).run()
+    fixed = fixed_maps()
+
+    assert vehicle_state.get_ve_map() == [list(range(1, 17))] * 16
+    assert vehicle_state.get_ignition_map() == fixed["ignition"]
+    assert vehicle_state.get_rpm_breakpoints() == fixed["rpm_breakpoints"]
+    assert vehicle_state.get_map_breakpoints() == fixed["map_breakpoints"]
+
+
+@pytest.mark.parametrize("bad", [";".join(str(i) for i in range(1, 16)), VALUES.replace("3", "abc", 1), VALUES + ";17"])
+def test_malformed_row_keeps_its_fixed_values(tmp_path, sleeps, bad):
+    """Scenario: Malformed row (15 values, a non-integer, 17 values)."""
+    text = f"#F05;{bad}\n#F06;{VALUES}\n"
+    make_mock_with_map(tmp_path, write_map(tmp_path / "m.csv", text)).run()
+    ve_map = vehicle_state.get_ve_map()
+
+    assert ve_map[4] == fixed_maps()["ve"][4]
+    assert ve_map[5] == list(range(1, 17))
+
+
+def test_last_valid_line_of_a_repeated_code_wins(tmp_path, sleeps):
+    """Scenario: Repeated code."""
+    other = ";".join(str(i) for i in range(101, 117))
+    text = f"#F01;{VALUES}\n#F01;{other}\n"
+    make_mock_with_map(tmp_path, write_map(tmp_path / "m.csv", text)).run()
+
+    assert vehicle_state.get_ve_map()[0] == list(range(101, 117))
+
+
+def test_a_malformed_repeat_does_not_replace_a_valid_line():
+    """Fallback: only valid lines count, so a bad repeat leaves the earlier valid one."""
+    found = parse_map_file(f"#F01;{VALUES}\n#F01;1;2;3\n")
+
+    assert found["ve"] == {0: list(range(1, 17))}
+
+
+def test_parser_ignores_codes_out_of_range_and_carriage_returns():
+    """Content: only #F01..#F16 and #I01..#I16 are rows; Windows line endings are accepted."""
+    text = f"#F00;{VALUES}\r\n#F17;{VALUES}\r\n#I16;{VALUES}\r\n"
+    found = parse_map_file(text)
+
+    assert found["ve"] == {}
+    assert found["ignition"] == {15: list(range(1, 17))}
+
+
+def test_the_sample_map_file_is_fully_recognised():
+    """The versioned tests/data/mock_map.csv gives 16 VE rows, 16 ignition rows, both breakpoints and the block."""
+    with open(SAMPLE_MAP) as f:
+        found = parse_map_file(f.read())
+
+    assert sorted(found["ve"]) == list(range(16))
+    assert sorted(found["ignition"]) == list(range(16))
+    assert len(found["rpm_breakpoints"]) == len(found["map_breakpoints"]) == len(found["x02"]) == 16
