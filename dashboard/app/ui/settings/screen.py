@@ -12,11 +12,13 @@ from app.gyro import get_gyro
 from app.gyro.ports import list_serial_ports
 from app.gyro.state import GyroStatus
 from app.ui.base.screen import Screen
+from app.ui.components.select_field import SelectField, SelectItem
 from app.ui.settings import calibration as wizard_texts
 from app.ui.settings.calibration import CalibrationWizard, CloseReason, Phase
 
-HINT = "↑↓ Navegar | ←→ Alterar | Enter Executar | Esc Voltar"
+HINT = "↑↓ Navegar | [ Aumenta   ] Diminui | Enter Executar | Esc Voltar"
 NO_PORT = "Nenhuma"
+PORT_DESCRIPTION = "Porta serial do inclinômetro"
 
 STATUS_SAVED = "Salvo"
 STATUS_NOT_SAVED = "Não foi possível gravar a configuração"
@@ -45,7 +47,7 @@ Bound = Union[float, Callable[[AppConfig], float]]
 
 @dataclass(frozen=True)
 class NumberRow:
-    """A numeric setting edited with ← and →: one step per press, clamped to the range."""
+    """A numeric setting edited with `[` (increase) and `]` (decrease): one step per press, clamped to the range."""
     section: str
     key: str
     label: str
@@ -115,6 +117,9 @@ class SettingsScreen(Screen):
         self._list_ports = list_ports
         self._clock = clock
         self._ports: list = []
+        self._port_field = SelectField("Porta", self._port_items, value=self._settings.gyro.port,
+                                       description=PORT_DESCRIPTION, parent=self)
+        self._port_field.changed.connect(self._port_chosen)
         self._status = ""
         self._wizard: Optional[CalibrationWizard] = None
         self._restore_armed = False
@@ -156,8 +161,8 @@ class SettingsScreen(Screen):
         self._row_widgets: list = []
         self._readout_labels: list = []
         column.addWidget(self._heading("Giroscópio"))
-        for _ in _GYRO_ROWS:
-            column.addWidget(self._row_widget())
+        for row in _GYRO_ROWS:
+            column.addWidget(self._row_widget(self._port_field if row == _PORT else None))
         for _ in range(_READOUT_LINES):
             label = QLabel()
             label.setFont(QFont("Arial", 16))
@@ -211,13 +216,14 @@ class SettingsScreen(Screen):
         label.setStyleSheet("color: #1E90FF; padding-top: 8px;")
         return label
 
-    def _row_widget(self) -> QWidget:
+    def _row_widget(self, value_label: Optional[QLabel] = None) -> QWidget:
+        """A row: its name on the left and its value on the right (`value_label` when the row has a field)."""
         row = QWidget()
         row.setMinimumWidth(640)
         row.setAttribute(Qt.WidgetAttribute.WA_StyledBackground, True)
         layout = QHBoxLayout(row)
         layout.setContentsMargins(0, 0, 0, 0)
-        name, value = QLabel(), QLabel()
+        name, value = QLabel(), value_label or QLabel()
         for label in (name, value):
             label.setFont(QFont("Arial", 20))
         value.setAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
@@ -236,6 +242,8 @@ class SettingsScreen(Screen):
 
     def on_deactivated(self):
         self._timer.stop()
+        if self._port_field.dialog is not None:
+            self._port_field.dialog.reject()
         self._restore_armed = False
         self._wizard = None  # leaving the screen abandons the wizard; the next one starts at step 1
         self._show_wizard(False)
@@ -304,9 +312,8 @@ class SettingsScreen(Screen):
         if isinstance(row, NumberRow):
             return row.text(getattr(getattr(self._settings, row.section), row.key))
         if row == _PORT:
-            choices = self._port_choices()
-            current = self._settings.gyro.port
-            return next(text for value, text in choices if value == current)
+            self._port_field.set_value(self._settings.gyro.port)
+            return self._port_field.display_text()
         return ""
 
     def _refresh(self):
@@ -345,25 +352,27 @@ class SettingsScreen(Screen):
         except Exception:
             return []
 
-    def _port_choices(self) -> list:
-        """(value, text): none, the ports of the machine, and the configured one when it is not among them."""
-        choices = [("", NO_PORT)] + [(port, port) for port in self._ports]
+    def _port_items(self) -> list:
+        """None, the ports of the machine, and the configured one when it is not among them."""
+        items = [SelectItem("", NO_PORT)] + [SelectItem(port, port) for port in self._ports]
         current = self._settings.gyro.port
         if current and current not in self._ports:
-            choices.append((current, f"{current} (indisponível)"))
-        return choices
+            items.append(SelectItem(current, f"{current} (indisponível)"))
+        return items
 
     def _connected(self) -> bool:
         return self._gyro.is_open() and not self._gyro.is_user_closed()
 
-    def _change_port(self, direction: int):
+    def _open_port_dialog(self):
+        """The list is read again at every opening, with the cursor on the configured port."""
         self._ports = self._read_ports()
-        values = [value for value, _ in self._port_choices()]
-        current = values.index(self._settings.gyro.port)
-        target = current + direction
-        if 0 <= target < len(values):
-            self._apply("gyro", "port", values[target])
-            self._gyro.set_port(values[target])
+        self._port_field.set_value(self._settings.gyro.port)
+        self._port_field.open_dialog()
+
+    def _port_chosen(self, port: str):
+        self._apply("gyro", "port", port)
+        self._gyro.set_port(port)
+        self._refresh()
 
     # ── Actions ──────────────────────────────────────────────────────────────
 
@@ -444,14 +453,13 @@ class SettingsScreen(Screen):
             self._selected = (self._selected - 1) % len(self._rows)
         elif key == Qt.Key.Key_Down:
             self._selected = (self._selected + 1) % len(self._rows)
-        elif key in (Qt.Key.Key_Left, Qt.Key.Key_Right):
-            direction = -1 if key == Qt.Key.Key_Left else 1
-            if row == _PORT:
-                self._change_port(direction)
-            elif isinstance(row, NumberRow):
-                self._change_number(row, direction)
+        elif key in (Qt.Key.Key_BracketLeft, Qt.Key.Key_BracketRight):
+            if isinstance(row, NumberRow):
+                self._change_number(row, 1 if key == Qt.Key.Key_BracketLeft else -1)
         elif key in (Qt.Key.Key_Return, Qt.Key.Key_Enter):
-            if row == _CONNECT:
+            if row == _PORT:
+                self._open_port_dialog()
+            elif row == _CONNECT:
                 self._toggle_connection()
             elif row == _ZERO:
                 self._send_zero()

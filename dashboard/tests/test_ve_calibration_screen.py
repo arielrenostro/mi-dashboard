@@ -3,6 +3,7 @@ from unittest.mock import Mock
 
 import pytest
 from PyQt6.QtCore import Qt
+from PyQt6.QtWidgets import QLabel
 
 import app.ui.ve_calibration.screen as screen_module
 from app.masterinjection.protocol import EcuCommand
@@ -56,30 +57,43 @@ def cell_text(screen, row, col):
 
 # ---------------------------------------------------------------- keyboard edit
 
-def test_up_increases_ve_by_five_raw_units_at_the_operating_point(ve_screen):
+def test_left_bracket_increases_ve_by_five_raw_units_at_the_operating_point(ve_screen):
     """Scenario: Increase."""
     set_operating_point()
     before = ve_map_state.get_cell(ROW, COL)
 
-    ve_screen.keyPressEvent(key_press(Qt.Key.Key_Up))
+    ve_screen.keyPressEvent(key_press(Qt.Key.Key_BracketLeft))
 
     assert ve_map_state.get_cell(ROW, COL) == before + 5
 
 
-def test_down_decreases_ve_by_five_raw_units(ve_screen):
+def test_right_bracket_decreases_ve_by_five_raw_units(ve_screen):
+    """Scenario: Decrease."""
     set_operating_point()
     before = ve_map_state.get_cell(ROW, COL)
 
-    ve_screen.keyPressEvent(key_press(Qt.Key.Key_Down))
+    ve_screen.keyPressEvent(key_press(Qt.Key.Key_BracketRight))
 
     assert ve_map_state.get_cell(ROW, COL) == before - 5
+
+
+def test_the_arrows_do_nothing(ve_screen):
+    """Scenario: Arrows do nothing."""
+    set_operating_point()
+    before = [row[:] for row in ve_map_state.ve_map]
+
+    for key in (Qt.Key.Key_Up, Qt.Key.Key_Down, Qt.Key.Key_Left, Qt.Key.Key_Right):
+        ve_screen.keyPressEvent(key_press(key))
+
+    assert ve_map_state.ve_map == before
+    assert ve_screen.adjustments == [] and not ve_screen._writer._timer.isActive()
 
 
 def test_each_edit_signals_the_write_delay(ve_screen):
     set_operating_point()
 
-    ve_screen.keyPressEvent(key_press(Qt.Key.Key_Up))
-    ve_screen.keyPressEvent(key_press(Qt.Key.Key_Down))
+    ve_screen.keyPressEvent(key_press(Qt.Key.Key_BracketLeft))
+    ve_screen.keyPressEvent(key_press(Qt.Key.Key_BracketRight))
 
     assert len(ve_screen.adjustments) == 2
     assert ve_screen._writer._timer.isActive()
@@ -89,7 +103,8 @@ def test_edit_is_ignored_without_an_operating_point(ve_screen):
     """Scenario: No operating point."""
     before = [row[:] for row in ve_map_state.ve_map]
 
-    ve_screen.keyPressEvent(key_press(Qt.Key.Key_Up))
+    ve_screen.keyPressEvent(key_press(Qt.Key.Key_BracketLeft))
+    ve_screen.keyPressEvent(key_press(Qt.Key.Key_BracketRight))
 
     assert ve_map_state.ve_map == before
     assert ve_screen.adjustments == []
@@ -100,18 +115,25 @@ def test_holding_a_key_repeats_the_edit(ve_screen):
     set_operating_point()
     before = ve_map_state.get_cell(ROW, COL)
 
-    ve_screen.keyPressEvent(key_press(Qt.Key.Key_Up))
-    ve_screen.keyPressEvent(key_press(Qt.Key.Key_Up, auto_repeat=True))
-    ve_screen.keyPressEvent(key_press(Qt.Key.Key_Up, auto_repeat=True))
+    ve_screen.keyPressEvent(key_press(Qt.Key.Key_BracketLeft))
+    ve_screen.keyPressEvent(key_press(Qt.Key.Key_BracketLeft, auto_repeat=True))
+    ve_screen.keyPressEvent(key_press(Qt.Key.Key_BracketLeft, auto_repeat=True))
 
     assert ve_map_state.get_cell(ROW, COL) == before + 15
+
+
+def test_the_footer_lists_the_brackets(ve_screen):
+    """Scenario: Footer hints."""
+    texts = [label.text() for label in ve_screen.findChildren(QLabel)]
+
+    assert "[ +5 VE   ] -5 VE   O Open Loop   P Close Loop   R Resetar   ESC Voltar" in texts
 
 
 def test_reset_restores_the_map_and_schedules_a_write(ve_screen):
     """Scenario: Reset."""
     set_operating_point()
     original = ve_map_state.get_cell(ROW, COL)
-    ve_screen.keyPressEvent(key_press(Qt.Key.Key_Up))
+    ve_screen.keyPressEvent(key_press(Qt.Key.Key_BracketLeft))
 
     ve_screen.keyPressEvent(key_press(Qt.Key.Key_R))
 
@@ -242,7 +264,7 @@ def test_active_cells_are_tinted_orange_and_others_are_not(ve_screen):
 def test_modified_cell_text_is_cyan(ve_screen):
     """Scenario: Modified cell."""
     set_operating_point(rpm=RPM_AXIS[5], map_val=MAP_AXIS[ROW])
-    ve_screen.keyPressEvent(key_press(Qt.Key.Key_Up))
+    ve_screen.keyPressEvent(key_press(Qt.Key.Key_BracketLeft))
 
     ve_screen._update_highlight()
 

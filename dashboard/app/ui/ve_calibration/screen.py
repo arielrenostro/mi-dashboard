@@ -130,9 +130,9 @@ class VeCalibrationScreen(Screen):
     def keyPressEvent(self, event: QKeyEvent):
         if event.key() == Qt.Key.Key_Escape:
             self.close_fn()
-        elif event.key() == Qt.Key.Key_Up:
+        elif event.key() == Qt.Key.Key_BracketLeft:
             self._adjust_ve(+5.0)
-        elif event.key() == Qt.Key.Key_Down:
+        elif event.key() == Qt.Key.Key_BracketRight:
             self._adjust_ve(-5.0)
         elif event.key() == Qt.Key.Key_O:
             get_ecu_connection().send_command(EcuCommand.LAMBDA_LOOP_OPEN)
@@ -370,7 +370,7 @@ class VeCalibrationScreen(Screen):
         hint_font = QFont("Arial", 12)
 
         hint = QLabel(
-            "↑ +5 VE   ↓ -5 VE   O Open Loop   P Close Loop   R Resetar   ESC Voltar"
+            "[ +5 VE   ] -5 VE   O Open Loop   P Close Loop   R Resetar   ESC Voltar"
         )
         hint.setFont(hint_font)
         hint.setStyleSheet("color: #888888;")

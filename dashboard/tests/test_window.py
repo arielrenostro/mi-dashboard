@@ -528,7 +528,7 @@ def test_a_setting_changed_on_the_settings_screen_reaches_the_ignition_screen(wi
         settings.keyPressEvent(key_press(Qt.Key.Key_Down))  # Conectar ... Restaurar calibração ... RPM máximo
     assert settings.row_texts()[settings.selected_index][0] == "RPM máximo"
 
-    settings.keyPressEvent(key_press(Qt.Key.Key_Right))
+    settings.keyPressEvent(key_press(Qt.Key.Key_BracketLeft))
 
     assert config.ignition_tuning.rpm_max == 3200
     assert ignition._analysis.rpm_max == 3200

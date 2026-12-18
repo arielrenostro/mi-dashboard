@@ -4,7 +4,7 @@ from unittest.mock import Mock
 
 import pytest
 from PyQt6.QtCore import Qt
-from PyQt6.QtWidgets import QLabel
+from PyQt6.QtWidgets import QApplication, QLabel
 
 from app.config import AppConfig
 from app.gyro.protocol import GyroCalibrationReport, GyroReading
@@ -91,6 +91,20 @@ class Env:
     def press(self, key, auto_repeat=False):
         self.screen.keyPressEvent(key_press(key, auto_repeat))
 
+    @property
+    def dialog(self):
+        """The selection dialog of the `Porta` row, when open."""
+        return self.screen._port_field.dialog
+
+    def dialog_press(self, key, auto_repeat=False):
+        QApplication.sendEvent(self.dialog, key_press(key, auto_repeat))
+
+    def open_port_dialog(self):
+        self.select(PORT)
+        self.press(Qt.Key.Key_Return)
+        assert self.dialog is not None
+        return self.dialog
+
     def select(self, index):
         while self.screen.selected_index != index:
             self.press(Qt.Key.Key_Down)
@@ -126,6 +140,8 @@ def env(qapp, tmp_path):
     environment = Env(screen, gyro, settings, path, ports)
     environment.clock = clock
     yield environment
+    if environment.dialog is not None:
+        environment.dialog.reject()
     screen.on_deactivated()
 
 
@@ -136,7 +152,7 @@ def test_initial_content(env):
     texts = [label.text() for label in env.screen.findChildren(QLabel)]
 
     assert "Configurações" in texts and "Giroscópio" in texts and "Ajuste de Ignição" in texts
-    assert HINT in texts and HINT == "↑↓ Navegar | ←→ Alterar | Enter Executar | Esc Voltar"
+    assert HINT in texts and HINT == "↑↓ Navegar | [ Aumenta   ] Diminui | Enter Executar | Esc Voltar"
     assert [label for label, _ in env.screen.row_texts()] == [
         "Porta", "Conectar", "Zerar inclinação", "Calibrar acelerômetro", "Ver calibração", "Restaurar calibração",
         "Inclinação máxima", "RPM mínimo", "RPM máximo", "Estabilização", "Tempo mínimo do cenário"]
@@ -189,7 +205,7 @@ def test_held_keys_are_ignored(env):
     """Scenario: Held key."""
     env.select(TILT)
 
-    env.press(Qt.Key.Key_Right, auto_repeat=True)
+    env.press(Qt.Key.Key_BracketLeft, auto_repeat=True)
     env.press(Qt.Key.Key_Down, auto_repeat=True)
 
     assert env.value(TILT) == "3.0°" and env.screen.selected_index == TILT
@@ -197,26 +213,45 @@ def test_held_keys_are_ignored(env):
 
 # ── Port row ─────────────────────────────────────────────────────────────────────────────────────────────
 
-def test_ports_are_offered_and_the_chosen_one_is_saved(env):
-    """Scenario: Ports offered."""
-    env.press(Qt.Key.Key_Right)
-    assert env.value(PORT) == "COM3"
-    env.press(Qt.Key.Key_Right)
+def test_the_port_row_is_a_select_field_showing_the_value_and_the_indicator(env):
+    assert env.value(PORT) == "Nenhuma ▾"
+    env.settings.gyro.port = "COM7"
+    assert env.value(PORT) == "COM7 ▾"
 
-    assert env.value(PORT) == "COM7"
-    assert env.settings.gyro.port == "COM7"
-    assert env.saved()["gyro"]["port"] == "COM7"
-    assert env.gyro.calls == [("set_port", "COM3"), ("set_port", "COM7")]
-    assert ("gyro", "port") in env.changed
+
+def test_enter_on_the_port_row_opens_the_dialog_with_the_ports(env):
+    """Scenario: Ports offered."""
+    dialog = env.open_port_dialog()
+
+    assert dialog.title_label.text() == "Porta"
+    assert dialog.description_label.text() == "Porta serial do inclinômetro"
+    assert dialog.row_texts() == ["● Nenhuma", "  COM3", "  COM7"] and dialog.cursor == 0
+
+
+def test_choosing_a_port_saves_it_and_reconnects(env):
+    """Scenario: Choose a port."""
+    env.open_port_dialog()
+    env.dialog_press(Qt.Key.Key_Down)
+    env.dialog_press(Qt.Key.Key_Down)
+    env.dialog_press(Qt.Key.Key_Return)
+
+    assert env.dialog is None
+    assert env.value(PORT) == "COM7 ▾"
+    assert env.settings.gyro.port == "COM7" and env.saved()["gyro"]["port"] == "COM7"
+    assert env.gyro.calls == [("set_port", "COM7")]
+    assert env.changed == [("gyro", "port")]
 
 
 def test_choosing_none_saves_an_empty_port_and_closes_the_connection(env):
     """Scenario: Choose none."""
     env.settings.gyro.port = "COM7"
-    env.press(Qt.Key.Key_Left)
-    env.press(Qt.Key.Key_Left)
+    dialog = env.open_port_dialog()
+    assert dialog.cursor == 2
+    env.dialog_press(Qt.Key.Key_Up)
+    env.dialog_press(Qt.Key.Key_Up)
+    env.dialog_press(Qt.Key.Key_Return)
 
-    assert env.value(PORT) == "Nenhuma"
+    assert env.value(PORT) == "Nenhuma ▾"
     assert env.saved()["gyro"]["port"] == ""
     assert env.gyro.calls[-1] == ("set_port", "")
 
@@ -227,38 +262,60 @@ def test_a_configured_port_that_is_not_available_is_still_listed(env):
     env.settings.gyro.port = "COM9"
     env.screen.on_activated()
 
-    assert env.value(PORT) == "COM9 (indisponível)"
-    assert [value for value, _ in env.screen._port_choices()] == ["", "COM3", "COM9"]
-    env.press(Qt.Key.Key_Left)
-    assert env.value(PORT) == "COM3"
-    env.press(Qt.Key.Key_Left)
-    assert env.value(PORT) == "Nenhuma"
+    assert env.value(PORT) == "COM9 (indisponível) ▾"
+    dialog = env.open_port_dialog()
+    assert dialog.row_texts() == ["  Nenhuma", "  COM3", "● COM9 (indisponível)"]
 
 
-def test_the_end_of_the_port_list_does_not_wrap(env):
+def test_escape_leaves_the_port_unchanged(env):
+    """Scenario: Cancel."""
+    env.open_port_dialog()
+    env.dialog_press(Qt.Key.Key_Down)
+    env.dialog_press(Qt.Key.Key_Escape)
+
+    assert env.dialog is None and env.settings.gyro.port == ""
+    assert env.gyro.calls == [] and env.changed == [] and not env.path.exists()
+
+
+def test_choosing_the_same_port_saves_nothing_and_does_not_reconnect(env):
+    """Scenario: Same port chosen."""
+    env.settings.gyro.port = "COM7"
+    env.open_port_dialog()
+    env.dialog_press(Qt.Key.Key_Return)
+
+    assert env.dialog is None
+    assert env.gyro.calls == [] and env.changed == [] and not env.path.exists()
+
+
+def test_the_end_of_the_port_list_wraps_inside_the_dialog(env):
     """Scenario: End of the list."""
-    for _ in range(5):
-        env.press(Qt.Key.Key_Right)
-    assert env.value(PORT) == "COM7"
-    env.press(Qt.Key.Key_Left)
-    env.press(Qt.Key.Key_Left)
-    env.press(Qt.Key.Key_Left)
+    env.settings.gyro.port = "COM7"
+    dialog = env.open_port_dialog()
+    assert dialog.cursor == 2
 
-    assert env.value(PORT) == "Nenhuma"
+    env.dialog_press(Qt.Key.Key_Down)
+
+    assert dialog.cursor == 0 and env.settings.gyro.port == "COM7"
 
 
-def test_the_port_list_is_refreshed_on_every_press_and_on_activation(env):
-    env.ports.append("COM9")
-
-    for _ in range(3):
-        env.press(Qt.Key.Key_Right)
-    assert env.value(PORT) == "COM9"
-
-    env.ports[:] = []
-    env.settings.gyro.port = ""
-    env.screen.on_activated()
+def test_left_and_right_do_not_change_the_port(env):
+    """Scenario: Arrows do not change the port."""
     env.press(Qt.Key.Key_Right)
-    assert env.value(PORT) == "Nenhuma"
+    env.press(Qt.Key.Key_Left)
+
+    assert env.dialog is None and env.settings.gyro.port == ""
+    assert env.gyro.calls == [] and env.changed == []
+
+
+def test_the_port_list_is_read_again_at_every_opening(env):
+    dialog = env.open_port_dialog()
+    assert dialog.row_texts() == ["● Nenhuma", "  COM3", "  COM7"]
+    env.dialog_press(Qt.Key.Key_Escape)
+
+    env.ports.append("COM9")
+    dialog = env.open_port_dialog()
+
+    assert dialog.row_texts() == ["● Nenhuma", "  COM3", "  COM7", "  COM9"]
 
 
 def test_a_port_provider_that_fails_gives_an_empty_list(env):
@@ -266,9 +323,27 @@ def test_a_port_provider_that_fails_gives_an_empty_list(env):
         raise OSError("no ports")
     env.screen._list_ports = failing
 
-    env.press(Qt.Key.Key_Right)
+    dialog = env.open_port_dialog()
 
-    assert env.value(PORT) == "Nenhuma"
+    assert dialog.row_texts() == ["● Nenhuma"]
+
+
+def test_keys_pressed_in_the_dialog_do_not_edit_the_rows_under_it(env):
+    env.open_port_dialog()
+    before = (env.screen.selected_index, env.gyro.calls[:], env.changed[:])
+
+    for key in (Qt.Key.Key_BracketLeft, Qt.Key.Key_Left, Qt.Key.Key_F2):
+        env.dialog_press(key)
+
+    assert (env.screen.selected_index, env.gyro.calls, env.changed) == before and env.dialog is not None
+
+
+def test_leaving_the_screen_closes_the_dialog(env):
+    env.open_port_dialog()
+
+    env.screen.on_deactivated()
+
+    assert env.dialog is None
 
 
 # ── Connect row ──────────────────────────────────────────────────────────────────────────────────────────
@@ -793,7 +868,7 @@ def test_the_tilt_limit_goes_up_by_half_a_degree_and_is_saved(env):
     """Scenario: Increase the tilt limit."""
     env.select(TILT)
 
-    env.press(Qt.Key.Key_Right)
+    env.press(Qt.Key.Key_BracketLeft)
 
     assert env.value(TILT) == "3.5°"
     assert env.saved()["ignition_tuning"]["max_tilt_deg"] == 3.5
@@ -801,12 +876,32 @@ def test_the_tilt_limit_goes_up_by_half_a_degree_and_is_saved(env):
     assert env.changed == [("ignition_tuning", "max_tilt_deg")]
 
 
+def test_the_arrows_do_not_change_numeric_values(env):
+    """Scenario: Arrows do not change values."""
+    for row in (TILT, RPM_MIN, RPM_MAX, SETTLE, MIN_TIME):
+        env.select(row)
+        env.press(Qt.Key.Key_Left)
+        env.press(Qt.Key.Key_Right)
+
+    assert env.changed == [] and not env.path.exists()
+    assert env.value(TILT) == "3.0°" and env.value(SETTLE) == "5 s"
+
+
+def test_the_brackets_do_nothing_on_rows_that_are_not_numeric(env):
+    for row in (PORT, CONNECT, ZERO):
+        env.select(row)
+        env.press(Qt.Key.Key_BracketLeft)
+        env.press(Qt.Key.Key_BracketRight)
+
+    assert env.changed == [] and env.gyro.calls == [] and env.dialog is None
+
+
 def test_the_tilt_limit_has_a_lower_bound(env):
     """Scenario: Lower bound."""
     env.settings.ignition_tuning.max_tilt_deg = 0.5
     env.select(TILT)
 
-    env.press(Qt.Key.Key_Left)
+    env.press(Qt.Key.Key_BracketRight)
 
     assert env.value(TILT) == "0.5°" and env.changed == []
 
@@ -815,7 +910,7 @@ def test_the_tilt_limit_has_an_upper_bound(env):
     env.settings.ignition_tuning.max_tilt_deg = 20
     env.select(TILT)
 
-    env.press(Qt.Key.Key_Right)
+    env.press(Qt.Key.Key_BracketLeft)
 
     assert env.settings.ignition_tuning.max_tilt_deg == 20
 
@@ -826,18 +921,18 @@ def test_the_rpm_band_cannot_cross(env):
     env.settings.ignition_tuning.rpm_max = 3100
     env.select(RPM_MIN)
 
-    env.press(Qt.Key.Key_Right)
+    env.press(Qt.Key.Key_BracketLeft)
     assert env.settings.ignition_tuning.rpm_min == 3100
     env.select(RPM_MAX)
-    env.press(Qt.Key.Key_Left)
+    env.press(Qt.Key.Key_BracketRight)
     assert env.settings.ignition_tuning.rpm_max == 3100
 
 
 def test_the_rpm_band_moves_by_100(env):
     env.select(RPM_MIN)
-    env.press(Qt.Key.Key_Left)
+    env.press(Qt.Key.Key_BracketRight)
     env.select(RPM_MAX)
-    env.press(Qt.Key.Key_Right)
+    env.press(Qt.Key.Key_BracketLeft)
 
     assert env.value(RPM_MIN) == "2800 rpm" and env.value(RPM_MAX) == "3200 rpm"
     assert env.saved()["ignition_tuning"]["rpm_min"] == 2800
@@ -848,7 +943,7 @@ def test_the_maximum_rpm_has_an_upper_bound(env):
     env.settings.ignition_tuning.rpm_max = 9000
     env.select(RPM_MAX)
 
-    env.press(Qt.Key.Key_Right)
+    env.press(Qt.Key.Key_BracketLeft)
 
     assert env.settings.ignition_tuning.rpm_max == 9000
 
@@ -857,16 +952,16 @@ def test_the_minimum_rpm_has_a_lower_bound(env):
     env.settings.ignition_tuning.rpm_min = 500
     env.select(RPM_MIN)
 
-    env.press(Qt.Key.Key_Left)
+    env.press(Qt.Key.Key_BracketRight)
 
     assert env.settings.ignition_tuning.rpm_min == 500
 
 
 def test_settle_time_and_minimum_scenario_time_steps(env):
     env.select(SETTLE)
-    env.press(Qt.Key.Key_Right)
+    env.press(Qt.Key.Key_BracketLeft)
     env.select(MIN_TIME)
-    env.press(Qt.Key.Key_Left)
+    env.press(Qt.Key.Key_BracketRight)
 
     assert (env.value(SETTLE), env.value(MIN_TIME)) == ("6 s", "15 s")
     assert env.saved()["ignition_tuning"]["settle_seconds"] == 6
@@ -876,7 +971,7 @@ def test_settle_time_cannot_go_below_zero(env):
     env.settings.ignition_tuning.settle_seconds = 0
     env.select(SETTLE)
 
-    env.press(Qt.Key.Key_Left)
+    env.press(Qt.Key.Key_BracketRight)
 
     assert env.settings.ignition_tuning.settle_seconds == 0
 
@@ -896,7 +991,7 @@ def test_a_value_outside_the_range_is_clamped_by_the_first_press(env):
     env.select(SETTLE)
     assert env.value(SETTLE) == "100 s"
 
-    env.press(Qt.Key.Key_Left)
+    env.press(Qt.Key.Key_BracketRight)
 
     assert env.value(SETTLE) == "60 s" and env.saved()["ignition_tuning"]["settle_seconds"] == 60
 
@@ -907,7 +1002,7 @@ def test_a_change_is_saved_and_reported(env):
     """Scenario: Saved."""
     env.select(SETTLE)
 
-    env.press(Qt.Key.Key_Right)
+    env.press(Qt.Key.Key_BracketLeft)
 
     assert env.settings.ignition_tuning.settle_seconds == 6
     assert env.saved()["ignition_tuning"]["settle_seconds"] == 6
@@ -919,7 +1014,7 @@ def test_a_save_failure_still_applies_the_value(env):
     env.path.write_text("{ not json", encoding="utf-8")
     env.select(SETTLE)
 
-    env.press(Qt.Key.Key_Right)
+    env.press(Qt.Key.Key_BracketLeft)
 
     assert env.settings.ignition_tuning.settle_seconds == 6
     assert env.screen.status_text == "Não foi possível gravar a configuração"
@@ -930,7 +1025,7 @@ def test_a_save_failure_still_applies_the_value(env):
 def test_the_failure_message_stays_until_another_status_replaces_it(env):
     env.path.write_text("{ not json", encoding="utf-8")
     env.select(SETTLE)
-    env.press(Qt.Key.Key_Right)
+    env.press(Qt.Key.Key_BracketLeft)
     env.select(ZERO)
     assert env.screen.status_text == "Não foi possível gravar a configuração"
 

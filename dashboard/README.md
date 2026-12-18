@@ -137,7 +137,7 @@ Correct the ECU's 16×16 VE (volumetric efficiency) map **while driving**. The c
 
 1. Open **Calibração de VE** (or press **F2**) with the engine running. The map has a **cursor** that you do not move with the keyboard: it is the ECU's current operating point, placed from the live RPM and MAP, and the cells around it are tinted orange. To put the cursor on a region, drive the car into that RPM and MAP.
 2. With the cursor on the region, look for a large error: the cyan dot (VE λ) far from the lime dot (VE), or a lambda far from its target, in the top bar.
-3. Press **↑ / ↓** to raise or lower VE by 5 raw units (0.5 %) where the cursor is. Hold the key to repeat. Edited cells show in cyan text.
+3. Press **[** / **]** to raise or lower VE by 5 raw units (0.5 %) where the cursor is. Hold the key to repeat. Edited cells show in cyan text.
 4. Stop pressing. One second after the last edit the app writes the changed rows to the ECU and plays a confirmation sound.
 5. Press **P** / **O** to close / open the lambda loop (the cyan VE λ dot is only shown with the loop closed).
 6. Press **R** to throw the edits away and write the ECU's original values back.
@@ -250,20 +250,20 @@ List of ECU settings changed from the keyboard. For now it has one field:
 
 ### Settings Screen
 
-Opened with **F12** (or from the Home menu). Edits `config.json` from the keyboard: **↑ / ↓** select a row, **← / →** change a value, **Enter** runs an action. Every change is saved at once and the status line reads `Salvo` (or `Não foi possível gravar a configuração`).
+Opened with **F12** (or from the Home menu). Edits `config.json` from the keyboard: **↑ / ↓** select a row, **[** / **]** raise or lower a number, **Enter** runs an action or opens the list of a choice. Every change is saved at once and the status line reads `Salvo` (or `Não foi possível gravar a configuração`).
 
 | Row | Keys | What it does |
 |-----|------|--------------|
-| **Porta** | ← / → | `Nenhuma` or one of the serial ports of the machine (`gyro.port`) |
+| **Porta** | Enter | opens a list (a *select field*, marked with `▾`) with `Nenhuma` and the serial ports of the machine (`gyro.port`): ↑ / ↓ move, Enter chooses, Esc cancels |
 | **Conectar** / **Desconectar** | Enter | opens or closes the inclinometer port |
 | **Zerar inclinação** | Enter | sends `#Z`: the device takes the current position as level |
 | **Calibrar acelerômetro** | Enter | opens the six-position calibration wizard (see [Accelerometer calibration](#accelerometer-calibration)); needs the inclinometer connected |
 | **Ver calibração** | Enter | sends `#KP`: the device reports the offsets and gains it uses, shown in the `Calibração:` line |
 | **Restaurar calibração** | Enter, Enter | sends `#KR` (offset 0, gain 1) on the second Enter; any other key cancels. Clears the zero |
-| **Inclinação máxima** | ← / → | `ignition_tuning.max_tilt_deg`, 0.5° steps |
-| **RPM mínimo** / **RPM máximo** | ← / → | the analysed band, 100 rpm steps. Changing it discards the scenarios of the current run (its results file is closed first, with the old band) |
-| **Estabilização** | ← / → | `ignition_tuning.settle_seconds`, 1 s steps |
-| **Tempo mínimo do cenário** | ← / → | `ignition_tuning.min_scenario_seconds`, 5 s steps |
+| **Inclinação máxima** | [ / ] | `ignition_tuning.max_tilt_deg`, 0.5° steps |
+| **RPM mínimo** / **RPM máximo** | [ / ] | the analysed band, 100 rpm steps. Changing it discards the scenarios of the current run (its results file is closed first, with the old band) |
+| **Estabilização** | [ / ] | `ignition_tuning.settle_seconds`, 1 s steps |
+| **Tempo mínimo do cenário** | [ / ] | `ignition_tuning.min_scenario_seconds`, 5 s steps |
 
 Under the gyroscope rows the screen shows the inclinometer state (`Conectado, zerado`, `Conectado, sem zero`, `Sem sinal`, ...), pitch, roll, temperature, the latest message of the device and the calibration it reported. How the zero works is described in [Inclinometer](#inclinometer-optional).
 
@@ -288,7 +288,7 @@ Live viewer and editor of the ECU's 16×16 fuel map while the engine is running,
   - One thin curve per MAP row, from green (lowest MAP) to red (highest).
   - A small square marks every map node; the interpolated ones are larger and orange.
   - The dots sit at the live RPM: a **lime dot** for the live VE reported by the ECU and a **cyan dot** for `VE λ`, calculated by the app from lambda, fuel trim and lambda target (visible only with the loop closed).
-- **Editing** — **↑ / ↓** change VE by ±5 raw units (0.5 %) at the current operating point and do nothing until RPM and MAP have been received. Holding the key repeats the edit.
+- **Editing** — **[** / **]** change VE by ±5 raw units (0.5 %) at the current operating point and do nothing until RPM and MAP have been received. Holding the key repeats the edit.
 - **Writing to the ECU**
   - One second after the last edit, every changed row is written in full (16 values), in ascending row order. Rows that were not edited are not sent, and an edit undone within the delay sends nothing.
   - The write-on-memory command is **not** sent: the changes live in ECU RAM until a power cycle.
@@ -350,10 +350,10 @@ Built to be used while driving, with almost no looking: the driver holds a stead
 | **F1** / **F2** / **F3** / **F4** / **F12** | Any screen | Open the Dashboard / VE Calibration / Ignition Tuning / ECU / Settings screen |
 | **Esc** | ECU, Settings | Return to Home screen |
 | **↑ / ↓** | Settings | Select a row |
-| **← / →** | Settings | Change the selected value (port, limits, RPM band, times) |
-| **Enter** | Settings | Connect / disconnect, zero the inclination, or run a calibration row; in the calibration wizard, capture the position (Esc cancels it) |
+| **[ / ]** | Settings | Raise / lower the selected number (limits, RPM band, times) |
+| **Enter** | Settings | Open the port list, connect / disconnect, zero the inclination, or run a calibration row; in the calibration wizard, capture the position (Esc cancels it) |
 | **Enter** | ECU | Toggle the phase (Negativa ↔ Positiva), written to the ECU 1 s after the last change, not saved to memory |
-| **↑ / ↓** | VE Calibration | Adjust VE ±5 raw units (0.5 %) at the current operating point (held keys repeat) |
+| **[ / ]** | VE Calibration | Adjust VE ±5 raw units (0.5 %) at the current operating point (held keys repeat) |
 | **O** | VE Calibration | Send `LAMBDA_LOOP_OPEN` to the ECU + play sound |
 | **P** | VE Calibration | Send `LAMBDA_LOOP_CLOSE` to the ECU + play sound |
 | **R** | VE Calibration | Reset all VE cells to the ECU values |
