@@ -4,7 +4,8 @@ import pytest
 from app.masterinjection.signal import Signal
 from app.masterinjection.signal_processor import SignalProcessor
 from app.config import config
-from app.ui.ignition_tuning.analysis import NO_TILT, AnalysisStatus, IgnitionAnalysis, Tilt
+from app.ui.ignition_tuning.analysis import (
+    NO_TILT, AnalysisStatus, IgnitionAnalysis, Tilt, band_index, rpm_bands)
 from tests.helpers import SAMPLE_FRAME, frame_with
 
 DEFAULT = dict(rpm=3000, gear=5, loop=2, pulse=108, map=45, pedal=495, knock=40, lam=1000, ign=40)
@@ -79,8 +80,20 @@ class Rig:
         self.write()
         self.feed(5.0, **fields)
 
-    def stats(self, gear=5):
-        return {s.offset: s for s in self.a.scenarios(gear)}
+    def stats(self, gear=5, band=0):
+        return {s.offset: s for s in self.a.scenarios(gear, band)}
+
+
+def discard_the_worst(rig, gear=5, band=0):
+    """Setup helper: discard the eligible scenario of `gear` and `band` with the highest mean injection time
+    (ties to the lower offset), unless it is the current offset's or fewer than two are eligible."""
+    eligible = [s for s in rig.a.scenarios(gear, band) if s.eligible]
+    if len(eligible) < 2:
+        return False
+    worst = max(eligible, key=lambda s: (s.inj_pulse, -s.offset))
+    if worst.offset == rig.offset:
+        return False
+    return rig.a.discard(gear, band, worst.offset)
 
 
 @pytest.fixture
@@ -498,7 +511,7 @@ def test_a_zero_best_value_gives_no_percentage(rig):
     assert stats[1].diff[Signal.PEDAL] is None
 
 
-# ------------------------------------------------------------------------ discard worst
+# ----------------------------------------------------------------------- discard a scenario
 
 def three_scenarios(rig, pulses=(112, 110, 108)):
     """Eligible scenarios at offsets 0, +1, +2 (the rig ends at +2, the current offset)."""
@@ -508,87 +521,96 @@ def three_scenarios(rig, pulses=(112, 110, 108)):
         rig.feed(21.0, pulse=pulse)
 
 
-def test_the_worst_scenario_is_discarded(rig):
-    """Scenario: Worst discarded."""
+def test_a_chosen_scenario_is_discarded_and_retained(rig):
+    """Scenario: Scenario discarded."""
     three_scenarios(rig)
 
-    assert rig.a.discard_worst(5, rig.offset) is True
+    assert rig.a.discard(5, 0, 1) is True
 
-    assert sorted(rig.stats()) == [1, 2]
+    assert sorted(rig.stats()) == [0, 2]
+    [kept] = rig.a.discarded()
+    assert (kept.gear, kept.band, kept.offset, kept.discarded) == (5, 0, 1, True)
 
 
 def test_discarding_changes_neither_the_other_scenarios_nor_their_best(rig):
     three_scenarios(rig)
     before = {o: (s.samples, s.time_s, s.inj_pulse) for o, s in rig.stats().items() if o != 0}
 
-    rig.a.discard_worst(5, rig.offset)
+    rig.a.discard(5, 0, 0)
 
     assert {o: (s.samples, s.time_s, s.inj_pulse) for o, s in rig.stats().items()} == before
     assert [s.is_best for s in rig.a.scenarios(5)] == [False, True]
 
 
-def test_nothing_is_discarded_when_the_worst_is_the_current_one(rig):
-    """Scenario: Worst is the current one."""
-    three_scenarios(rig, pulses=(108, 110, 112))  # +2 is the worst and the current offset
-
-    assert rig.a.discard_worst(5, rig.offset) is False
-
-    assert sorted(rig.stats()) == [0, 1, 2]
-
-
-def test_no_other_scenario_takes_the_place_of_a_current_worst(rig):
-    three_scenarios(rig, pulses=(108, 110, 112))
-
-    rig.a.discard_worst(5, rig.offset)
-    rig.a.discard_worst(5, rig.offset)
-
-    assert sorted(rig.stats()) == [0, 1, 2]
-
-
-def test_nothing_is_discarded_with_fewer_than_two_eligible_scenarios(rig):
-    """Scenario: Fewer than two eligible."""
+def test_a_scenario_that_is_not_eligible_can_be_discarded(rig):
+    """Scenario: Not eligible scenario."""
     rig.feed(21.0)
+    rig.go_to(+1)
+    rig.feed(5.0)
+    assert not rig.stats()[1].eligible
 
-    assert rig.a.discard_worst(5, rig.offset) is False
+    assert rig.a.discard(5, 0, 1) is True
 
     assert sorted(rig.stats()) == [0]
 
 
-def test_nothing_is_discarded_without_scenarios(rig):
-    assert rig.a.discard_worst(5, 0) is False
+def test_the_current_scenario_can_be_discarded_and_starts_again_from_zero(rig):
+    """Scenario: Current scenario."""
+    three_scenarios(rig)
+    assert rig.offset == 2
+
+    assert rig.a.discard(5, 0, 2) is True
+    assert 2 not in rig.stats()
+    rig.feed(1.0, pulse=108)
+
+    scenario = rig.stats()[2]
+    assert scenario.samples == 2 and scenario.time_s == pytest.approx(0.5)  # no time carried over
 
 
-def test_scenarios_that_are_not_eligible_are_never_the_worst(rig):
-    """Scenario: Not eligible scenarios are never the worst."""
-    rig.feed(21.0, pulse=108)
-    rig.go_to(+1, pulse=110)
-    rig.feed(21.0, pulse=110)
-    rig.go_to(+2, pulse=130)
-    rig.feed(5.0, pulse=130)  # worst by far, but not enough time
-    rig.offset = +3  # the driver moved on
+def test_discarding_ends_the_run_of_the_scenario_being_sampled(rig):
+    rig.feed(2.0)
+    rig.a.discard(5, 0, 0)
 
-    assert rig.a.discard_worst(5, rig.offset) is True
+    rig.one()
 
-    assert sorted(rig.stats()) == [0, 2]  # +1 (the worst eligible) was discarded, +2 is untouched
+    assert rig.stats()[0].samples == 1 and rig.stats()[0].time_s == 0
 
 
-def test_a_tie_discards_the_lower_offset(rig):
-    """Scenario: Tie."""
-    rig.feed(21.0, pulse=112)
-    rig.go_to(+1, pulse=112)
-    rig.feed(21.0, pulse=112)
-    rig.go_to(+2, pulse=108)
-    rig.feed(21.0, pulse=108)
+def test_nothing_is_discarded_when_there_is_no_such_scenario(rig):
+    """Scenario: No such scenario."""
+    rig.feed(2.0)
+    revision = rig.a.revision
 
-    rig.a.discard_worst(5, rig.offset)
+    assert rig.a.discard(5, 0, 3) is False
+    assert rig.a.discard(4, 0, 0) is False
+    assert rig.a.discard(5, 1, 0) is False
 
-    assert sorted(rig.stats()) == [1, 2]
+    assert sorted(rig.stats()) == [0] and rig.a.discarded() == [] and rig.a.revision == revision
+
+
+def test_discarding_twice_discards_once(rig):
+    rig.feed(2.0)
+
+    assert [rig.a.discard(5, 0, 0), rig.a.discard(5, 0, 0)] == [True, False]
+    assert len(rig.a.discarded()) == 1
+
+
+def test_the_best_is_chosen_again_after_discarding_it(rig):
+    """Scenario: Best recomputed."""
+    three_scenarios(rig, pulses=(112, 110, 108))
+    assert [s.is_best for s in rig.a.scenarios(5)] == [False, False, True]
+
+    rig.a.discard(5, 0, 2)
+
+    assert [(s.offset, s.is_best) for s in rig.a.scenarios(5)] == [(0, False), (1, True)]
+    rig.a.discard(5, 0, 0)
+    assert [s.is_best for s in rig.a.scenarios(5)] == [False]
 
 
 def test_returning_to_a_discarded_offset_starts_a_new_scenario(rig):
     """Scenario: Returning to a discarded offset."""
     three_scenarios(rig)
-    rig.a.discard_worst(5, rig.offset)
+    rig.a.discard(5, 0, 0)
     assert 0 not in rig.stats()
 
     rig.go_to(0, pulse=112)
@@ -597,28 +619,6 @@ def test_returning_to_a_discarded_offset_starts_a_new_scenario(rig):
     s = rig.stats()[0]
     assert s.samples == 6 and s.time_s == pytest.approx(2.5)
     assert not s.eligible
-
-
-def test_repeated_discards_stop_at_one_eligible_scenario(rig):
-    """Scenario: Repeated."""
-    three_scenarios(rig)
-
-    assert [rig.a.discard_worst(5, rig.offset) for _ in range(3)] == [True, True, False]
-
-    assert sorted(rig.stats()) == [2]  # one eligible scenario is left: nothing to compare, nothing to discard
-
-
-def test_repeated_discards_stop_at_the_current_worst(rig):
-    rig.feed(21.0, pulse=112)
-    rig.go_to(+1, pulse=109)
-    rig.feed(21.0, pulse=109)
-    rig.go_to(+2, pulse=111)  # the current offset ends up the worst once +0 is gone
-    rig.feed(21.0, pulse=111)
-
-    results = [rig.a.discard_worst(5, rig.offset) for _ in range(3)]
-
-    assert results == [True, False, False]
-    assert sorted(rig.stats()) == [1, 2]
 
 
 # ---------------------------------------------------------------------------------- pause
@@ -884,7 +884,7 @@ def test_discarding_acts_on_the_given_gear_only(processor):
     visit(rig, 4, (130, 128, 126))
     before = [(s.offset, s.samples, s.time_s) for s in rig.a.scenarios(5)]
 
-    assert rig.a.discard_worst(4, rig.offset) is True
+    assert discard_the_worst(rig, 4) is True
 
     assert [s.offset for s in rig.a.scenarios(4)] == [1, 2]
     assert [(s.offset, s.samples, s.time_s) for s in rig.a.scenarios(5)] == before
@@ -894,7 +894,7 @@ def test_a_discarded_scenario_is_retained_with_its_statistics(rig):
     """Scenario: Discarded scenario retained."""
     three_scenarios(rig)
 
-    rig.a.discard_worst(5, rig.offset)
+    discard_the_worst(rig, 5)
 
     assert sorted(rig.stats()) == [1, 2]
     [gone] = rig.a.discarded()
@@ -905,12 +905,12 @@ def test_a_discarded_scenario_is_retained_with_its_statistics(rig):
 def test_the_same_gear_and_offset_can_be_retained_twice(rig):
     """Scenario: Same key twice."""
     three_scenarios(rig)
-    rig.a.discard_worst(5, rig.offset)
+    discard_the_worst(rig, 5)
     rig.go_to(0, pulse=115)
     rig.feed(21.0, pulse=115)
     rig.go_to(2)
 
-    assert rig.a.discard_worst(5, rig.offset) is True
+    assert discard_the_worst(rig, 5) is True
 
     assert [(s.gear, s.offset) for s in rig.a.discarded()] == [(5, 0), (5, 0)]
     assert [round(s.inj_pulse, 2) for s in rig.a.discarded()] == [1.12, 1.15]
@@ -924,7 +924,7 @@ def test_a_discarded_scenario_takes_no_part_in_the_comparison(rig):
     rig.go_to(2, pulse=108, map=47)
     rig.feed(21.0, pulse=108, map=47)
 
-    rig.a.discard_worst(5, rig.offset)
+    discard_the_worst(rig, 5)
 
     stats = rig.stats()
     assert sorted(stats) == [1, 2]
@@ -936,7 +936,7 @@ def test_a_discarded_scenario_takes_no_part_in_the_comparison(rig):
 def test_reset_clears_the_discarded_scenarios(rig):
     """Scenario: Cleared by reset."""
     three_scenarios(rig)
-    rig.a.discard_worst(5, rig.offset)
+    discard_the_worst(rig, 5)
 
     rig.a.reset()
 
@@ -962,7 +962,7 @@ def test_the_revision_changes_with_samples_discards_and_resets(rig):
 
     three_scenarios(rig)
     revision = rig.a.revision
-    rig.a.discard_worst(5, rig.offset)
+    discard_the_worst(rig, 5)
     assert rig.a.revision > revision
 
 
@@ -1200,7 +1200,23 @@ def test_a_new_rpm_band_discards_every_scenario(processor):
 
     assert rig.stats() == {} and rig.a.discarded() == []
     rig.feed(1.0, rpm=3150)
-    assert rig.stats()[0].samples == 2
+    assert rig.stats(band=1)[0].samples == 2
+
+
+def test_a_new_rpm_step_discards_every_scenario(processor):
+    """Scenario: Step changed."""
+    rig = Rig(processor, rpm_min=2000, rpm_max=5000).settled()
+    rig.feed(2.0, rpm=2100)
+    assert rig.stats()
+
+    config.ignition_tuning.rpm_min, config.ignition_tuning.rpm_max = 2000, 5000
+    config.ignition_tuning.rpm_step = 100
+    assert rig.a.band_differs_from_config() is True
+    assert rig.a.reload_settings() is True
+
+    assert rig.stats() == {} and rig.a.discarded() == [] and len(rig.a.bands) == 30
+    rig.feed(1.0, rpm=2150)
+    assert rig.stats(band=1)[0].samples == 2
 
 
 def test_a_new_band_keeps_the_pause_and_the_offset(processor):
@@ -1255,3 +1271,259 @@ def test_a_new_tilt_limit_is_used_at_once(processor):
     rig.feed(1.5)
 
     assert rig.stats()[0].samples == 2
+
+
+# ------------------------------------------------------------------------------- RPM bands
+
+def test_the_default_is_one_band_holding_both_edges(processor):
+    """Scenario: Default is one band."""
+    a = IgnitionAnalysis(rpm_min=2900, rpm_max=3100, rpm_step=200)
+
+    assert a.bands == [(2900, 3100)]
+    assert a.band_of(2900) == 0 and a.band_of(3100) == 0
+
+
+def test_the_default_configuration_has_one_band(processor):
+    assert IgnitionAnalysis().bands == [(2900, 3100)]
+
+
+def test_several_bands():
+    """Scenario: Several bands."""
+    bands = rpm_bands(2000, 5000, 200)
+
+    assert len(bands) == 15 and bands[0] == (2000, 2200) and bands[-1] == (4800, 5000)
+    assert all(bands[k][1] == bands[k + 1][0] for k in range(len(bands) - 1))
+
+
+def test_an_edge_belongs_to_the_upper_band():
+    """Scenario: Edge belongs to the upper band."""
+    bands = rpm_bands(2000, 5000, 200)
+
+    assert band_index(bands, 2200) == 1 and bands[1] == (2200, 2400)
+    assert band_index(bands, 2199.9) == 0
+
+
+def test_the_last_band_includes_the_maximum():
+    """Scenario: Last band includes the maximum."""
+    bands = rpm_bands(2000, 5000, 200)
+
+    assert band_index(bands, 5000) == len(bands) - 1
+    assert band_index(bands, 4999) == len(bands) - 1
+
+
+def test_the_last_band_is_short_when_the_range_is_not_a_multiple():
+    """Scenario: Short last band."""
+    bands = rpm_bands(2000, 2500, 200)
+
+    assert bands == [(2000, 2200), (2200, 2400), (2400, 2500)]
+    assert band_index(bands, 2500) == 2
+
+
+def test_a_step_larger_than_the_range_gives_one_band():
+    """Scenario: Step larger than the range."""
+    assert rpm_bands(3000, 3100, 500) == [(3000, 3100)]
+
+
+def test_a_single_rpm_range_has_one_band_holding_it():
+    """Scenario: Single RPM."""
+    bands = rpm_bands(3000, 3000, 200)
+
+    assert len(bands) == 1 and band_index(bands, 3000) == 0
+    assert band_index(bands, 3001) is None and band_index(bands, 2999) is None
+
+
+@pytest.mark.parametrize("rpm", [1900, 1999.9, 5000.1, 5100])
+def test_an_rpm_outside_every_band_belongs_to_none(rpm):
+    """Scenario: Outside every band."""
+    assert band_index(rpm_bands(2000, 5000, 200), rpm) is None
+
+
+def test_the_analysis_bands_follow_its_range_and_step(processor):
+    a = IgnitionAnalysis(rpm_min=2000, rpm_max=5000, rpm_step=200)
+
+    assert len(a.bands) == 15 and a.band_of(4100) == 10 and a.band_of(5100) is None
+
+
+def test_a_set_in_another_band_of_the_range_is_a_sample(processor):
+    """Scenario: Another band of the range."""
+    rig = Rig(processor, rpm_min=2000, rpm_max=5000, rpm_step=200).settled()
+
+    rig.feed(1.0, rpm=4100)
+
+    scenario = rig.stats(band=10)[0]
+    assert scenario.samples == 2 and (scenario.rpm_min, scenario.rpm_max) == (4000, 4200)
+    assert rig.stats(band=0) == {}
+
+
+def test_a_set_outside_the_whole_range_is_discarded(processor):
+    rig = Rig(processor, rpm_min=2000, rpm_max=5000, rpm_step=200).settled()
+
+    rig.feed(1.0, rpm=5100)
+
+    assert rig.a.gears_with_data() == []
+    assert rig.status(rpm=5100) == AnalysisStatus.OUT_OF_RANGE
+
+
+# --------------------------------------------------------------------- scenarios by band
+
+def band_rig(processor, **kwargs):
+    return Rig(processor, rpm_min=2000, rpm_max=5000, rpm_step=200, min_scenario_seconds=2, **kwargs).settled()
+
+
+def test_the_same_offset_in_two_bands_has_separate_scenarios(processor):
+    """Scenario: Same offset in two bands."""
+    rig = band_rig(processor)
+    rig.go_to(1)
+
+    rig.feed(1.0, rpm=3000, map=45)
+    rig.feed(1.0, rpm=4100, map=60)
+
+    low, high = rig.stats(band=5)[1], rig.stats(band=10)[1]
+    assert (low.samples, high.samples) == (2, 2)
+    assert (low.rpm_min, low.rpm_max, high.rpm_min, high.rpm_max) == (3000, 3200, 4000, 4200)
+    assert low.map != high.map and low.band == 5 and high.band == 10
+
+
+def test_a_band_change_does_not_start_settling(processor):
+    """Scenario: Band change without settling."""
+    rig = band_rig(processor)
+    rig.feed(1.0, rpm=3050)
+
+    rig.one(rpm=3250)
+
+    assert rig.stats(band=6)[0].samples == 1
+    assert rig.status(rpm=3250) == AnalysisStatus.ANALYSING
+
+
+def test_a_band_change_ends_the_run(processor):
+    """Scenario: Band change ends the run."""
+    rig = band_rig(processor, step=0.5)
+    rig.feed(2.0, rpm=3050, knock=40)
+    rig.feed(2.0, rpm=3250, knock=45)
+    rig.feed(2.0, rpm=3050, knock=50)
+
+    first, second = rig.stats(band=5)[0], rig.stats(band=6)[0]
+    # 4 samples 0.5 s apart per stretch: 1.5 s inside each one, nothing across the band changes
+    assert first.time_s == pytest.approx(3.0) and second.time_s == pytest.approx(1.5)
+    assert first.knock == 0 and second.knock == 0
+
+
+def test_the_bands_holding_data_are_reported_per_gear(processor):
+    """Scenario: Bands holding data."""
+    rig = band_rig(processor, gears=[4, 5])
+    rig.feed(1.0, rpm=3050, gear=5)
+    rig.feed(1.0, rpm=4100, gear=4)
+
+    assert rig.a.bands_with_data(5) == [5] and rig.a.bands_with_data(4) == [10]
+    assert rig.a.bands_with_data(3) == [] and rig.a.gears_with_data() == [4, 5]
+
+
+def test_reset_leaves_no_band_with_data(processor):
+    """Scenario: Reset (bands)."""
+    rig = band_rig(processor)
+    rig.feed(1.0, rpm=3050)
+
+    rig.a.reset()
+
+    assert rig.a.bands_with_data(5) == [] and rig.a.gears_with_data() == []
+
+
+def two_bands_with_two_offsets(processor, **low_high):
+    """Offsets 0 and +1 in the bands 3000-3200 (5) and 4000-4200 (10); every scenario has 4 analysed seconds."""
+    rig = band_rig(processor, step=0.5)
+    rig.feed(2.5, rpm=3050, **low_high.get("low0", {}))
+    rig.feed(2.5, rpm=4050, **low_high.get("high0", {}))
+    rig.go_to(1)
+    rig.feed(2.5, rpm=3050, **low_high.get("low1", {}))
+    rig.feed(2.5, rpm=4050, **low_high.get("high1", {}))
+    return rig
+
+
+def test_the_percentage_differences_are_per_band(processor):
+    """Scenario: Bands are independent."""
+    rig = two_bands_with_two_offsets(
+        processor, low0=dict(map=46), low1=dict(map=47), high0=dict(map=60), high1=dict(map=61))
+
+    low, high = rig.stats(band=5), rig.stats(band=10)
+
+    assert low[0].eligible and low[1].eligible and high[0].eligible and high[1].eligible
+    assert low[1].diff[Signal.MAP] == pytest.approx(2.17, abs=0.01)
+    assert high[1].diff[Signal.MAP] == pytest.approx(1.67, abs=0.01)
+
+
+def test_each_band_has_its_own_best_scenario(processor):
+    """Scenario: One best per band."""
+    rig = two_bands_with_two_offsets(
+        processor, low0=dict(pulse=100), low1=dict(pulse=110), high0=dict(pulse=120), high1=dict(pulse=105))
+
+    low, high = rig.stats(band=5), rig.stats(band=10)
+
+    assert [o for o, s in low.items() if s.is_best] == [0]
+    assert [o for o, s in high.items() if s.is_best] == [1]
+
+
+def test_a_band_with_one_eligible_scenario_has_no_best(processor):
+    rig = band_rig(processor, step=0.5)
+    rig.feed(2.5, rpm=3050)
+    rig.feed(2.5, rpm=4050)
+    rig.go_to(1)
+    rig.feed(2.5, rpm=3050)
+
+    assert [o for o, s in rig.stats(band=5).items() if s.is_best] == [0]  # two eligible: a tie goes to offset 0
+    assert not any(s.is_best for s in rig.stats(band=10).values())
+
+
+def test_discarding_in_one_band_leaves_the_other_untouched(processor):
+    """Scenario: Other band untouched."""
+    rig = two_bands_with_two_offsets(
+        processor, low0=dict(pulse=120), low1=dict(pulse=100), high0=dict(pulse=120), high1=dict(pulse=100))
+    rig.go_to(2)
+    rig.feed(2.5, rpm=3050, pulse=100)
+    rig.feed(2.5, rpm=4050, pulse=100)
+
+    assert discard_the_worst(rig, 5, 5) is True
+
+    assert sorted(rig.stats(band=5)) == [1, 2]
+    assert sorted(rig.stats(band=10)) == [0, 1, 2]
+
+
+def test_a_discarded_scenario_keeps_its_band(processor):
+    """Scenario: Discarded scenario retained (with its band)."""
+    rig = two_bands_with_two_offsets(processor, low0=dict(pulse=120), low1=dict(pulse=100))
+    rig.go_to(2)
+    rig.feed(2.5, rpm=3050, pulse=100)
+
+    assert discard_the_worst(rig, 5, 5) is True
+
+    [kept] = rig.a.discarded()
+    assert (kept.gear, kept.band, kept.offset, kept.discarded) == (5, 5, 0, True)
+    assert (kept.rpm_min, kept.rpm_max) == (3000, 3200)
+    assert kept.inj_pulse == pytest.approx(1.20) and kept.time_s == pytest.approx(2.0)
+
+
+def test_returning_to_a_discarded_offset_of_a_band_starts_a_new_scenario(processor):
+    """Scenario: Returning to a discarded offset."""
+    rig = two_bands_with_two_offsets(processor, low0=dict(pulse=120), low1=dict(pulse=100))
+    rig.go_to(2)
+    rig.feed(2.5, rpm=3050, pulse=100)
+    discard_the_worst(rig, 5, 5)
+    rig.go_to(0)
+
+    rig.feed(1.0, rpm=3050)
+
+    assert rig.stats(band=5)[0].samples == 2
+
+
+def test_the_ready_notification_is_per_band(processor):
+    """Scenario: Threshold reached in another band."""
+    rig = Rig(processor, rpm_min=2000, rpm_max=5000, rpm_step=200, min_scenario_seconds=2).settled()
+    rig.feed(2.5, rpm=3050)
+    assert rig.ready == 1
+
+    rig.feed(1.5, rpm=4050)
+    assert rig.ready == 1
+    rig.feed(1.0, rpm=4050)
+
+    assert rig.ready == 2
+    rig.feed(3.0, rpm=3050)
+    assert rig.ready == 2

@@ -142,7 +142,7 @@ def test_ignition_tuning_defaults_apply_without_the_section(workdir):
     """Scenario: Ignition tuning defaults."""
     cfg = _setup_config().ignition_tuning
 
-    assert (cfg.rpm_min, cfg.rpm_max, cfg.gears) == (2900, 3100, [5])
+    assert (cfg.rpm_min, cfg.rpm_max, cfg.rpm_step, cfg.gears) == (2900, 3100, 200, [5])
     assert (cfg.max_map_kpa, cfg.max_ignition) == (70, 50)
     assert (cfg.settle_seconds, cfg.min_scenario_seconds) == (5, 20)
     assert (cfg.write_sound, cfg.ready_sound, cfg.pause_sound, cfg.resume_sound, cfg.discard_sound) == ("alarm.wav",) * 5
@@ -155,6 +155,48 @@ def test_ignition_tuning_band_is_loaded_from_the_file(workdir):
     cfg = _setup_config().ignition_tuning
 
     assert (cfg.rpm_min, cfg.rpm_max) == (3400, 3600)
+
+
+def test_ignition_tuning_step_is_loaded_from_the_file(workdir):
+    """Scenario: Ignition tuning step configured."""
+    write_json(workdir / "config.json", {"ignition_tuning": {"rpm_min": 2000, "rpm_max": 5000, "rpm_step": 500}})
+
+    cfg = _setup_config().ignition_tuning
+
+    assert (cfg.rpm_min, cfg.rpm_max, cfg.rpm_step) == (2000, 5000, 500)
+
+
+@pytest.mark.parametrize("value", ["abc", 0, -100, 150.5, True, None, [200]])
+def test_an_invalid_step_takes_the_default(workdir, value):
+    """Scenario: Invalid step."""
+    write_json(workdir / "config.json", {"ignition_tuning": {"rpm_step": value}})
+
+    assert _setup_config().ignition_tuning.rpm_step == 200
+
+
+@pytest.mark.parametrize("key, default", [("rpm_min", 2900), ("rpm_max", 3100)])
+@pytest.mark.parametrize("value", ["abc", 0, -100, 2950.5, True, None])
+def test_an_invalid_range_value_takes_its_default(workdir, key, default, value):
+    """Scenario: Invalid range values."""
+    write_json(workdir / "config.json", {"ignition_tuning": {key: value}})
+
+    assert getattr(_setup_config().ignition_tuning, key) == default
+
+
+def test_a_maximum_below_the_minimum_becomes_the_minimum_plus_the_step(workdir):
+    """Scenario: Maximum below the minimum."""
+    write_json(workdir / "config.json", {"ignition_tuning": {"rpm_min": 4000, "rpm_max": 3000}})
+
+    cfg = _setup_config().ignition_tuning
+
+    assert (cfg.rpm_min, cfg.rpm_max) == (4000, 4200)
+
+
+def test_a_maximum_below_the_minimum_uses_the_configured_step(workdir):
+    """Scenario: Maximum below the minimum (with a configured step)."""
+    write_json(workdir / "config.json", {"ignition_tuning": {"rpm_min": 4000, "rpm_max": 3000, "rpm_step": 500}})
+
+    assert _setup_config().ignition_tuning.rpm_max == 4500
 
 
 def test_ignition_tuning_missing_keys_take_their_default_independently(workdir):
@@ -170,7 +212,7 @@ def test_ignition_tuning_missing_keys_take_their_default_independently(workdir):
 def test_every_ignition_tuning_setting_is_loaded(workdir):
     """Requirement: Supported settings (all ignition_tuning keys)."""
     write_json(workdir / "config.json", {"ignition_tuning": {
-        "rpm_min": 1, "rpm_max": 2, "gears": [3, 4], "max_map_kpa": 4, "max_ignition": 5,
+        "rpm_min": 1, "rpm_max": 2, "rpm_step": 3, "gears": [3, 4], "max_map_kpa": 4, "max_ignition": 5,
         "settle_seconds": 6, "min_scenario_seconds": 7,
         "write_sound": "w.wav", "ready_sound": "r.wav", "pause_sound": "p.wav", "resume_sound": "u.wav",
         "discard_sound": "d.wav",
@@ -178,7 +220,8 @@ def test_every_ignition_tuning_setting_is_loaded(workdir):
 
     cfg = _setup_config().ignition_tuning
 
-    assert (cfg.rpm_min, cfg.rpm_max, cfg.gears, cfg.max_map_kpa, cfg.max_ignition) == (1, 2, [3, 4], 4, 5)
+    assert (cfg.rpm_min, cfg.rpm_max, cfg.rpm_step, cfg.gears, cfg.max_map_kpa, cfg.max_ignition) == (
+        1, 2, 3, [3, 4], 4, 5)
     assert (cfg.settle_seconds, cfg.min_scenario_seconds) == (6, 7)
     assert (cfg.write_sound, cfg.ready_sound, cfg.pause_sound, cfg.resume_sound, cfg.discard_sound) == (
         "w.wav", "r.wav", "p.wav", "u.wav", "d.wav")
@@ -431,7 +474,7 @@ def test_the_new_settings_have_a_row():
     from app.ui.settings.screen import SETTINGS_ON_SCREEN
 
     assert {"gyro.port", "ignition_tuning.max_tilt_deg", "ignition_tuning.rpm_min", "ignition_tuning.rpm_max",
-            "ignition_tuning.settle_seconds", "ignition_tuning.min_scenario_seconds"} <= SETTINGS_ON_SCREEN
+            "ignition_tuning.rpm_step", "ignition_tuning.settle_seconds", "ignition_tuning.min_scenario_seconds"} <= SETTINGS_ON_SCREEN
 
 
 def test_a_setting_added_without_a_row_would_be_caught():

@@ -12,7 +12,7 @@ from app.gyro.state import CalibrationProgress, GyroSnapshot, GyroStatus
 from app.ui.settings.screen import HINT, SettingsScreen
 from tests.helpers import key_press
 
-PORT, CONNECT, ZERO, CALIBRATE, VIEW, RESTORE, TILT, RPM_MIN, RPM_MAX, SETTLE, MIN_TIME = range(11)
+PORT, CONNECT, ZERO, CALIBRATE, VIEW, RESTORE, TILT, RPM_MIN, RPM_MAX, RPM_STEP, SETTLE, MIN_TIME = range(12)
 
 READING = GyroReading(t_ms=1, pitch=1.37, roll=-0.62, ax_g=0, ay_g=0, az_g=1, temp_c=31.4)
 
@@ -155,7 +155,7 @@ def test_initial_content(env):
     assert HINT in texts and HINT == "↑↓ Navegar | [ Aumenta   ] Diminui | Enter Executar | Esc Voltar"
     assert [label for label, _ in env.screen.row_texts()] == [
         "Porta", "Conectar", "Zerar inclinação", "Calibrar acelerômetro", "Ver calibração", "Restaurar calibração",
-        "Inclinação máxima", "RPM mínimo", "RPM máximo", "Estabilização", "Tempo mínimo do cenário"]
+        "Inclinação máxima", "RPM mínimo", "RPM máximo", "Passo de RPM", "Estabilização", "Tempo mínimo do cenário"]
     assert env.screen.selected_index == PORT and env.screen.status_text == ""
 
 
@@ -878,7 +878,7 @@ def test_the_tilt_limit_goes_up_by_half_a_degree_and_is_saved(env):
 
 def test_the_arrows_do_not_change_numeric_values(env):
     """Scenario: Arrows do not change values."""
-    for row in (TILT, RPM_MIN, RPM_MAX, SETTLE, MIN_TIME):
+    for row in (TILT, RPM_MIN, RPM_MAX, RPM_STEP, SETTLE, MIN_TIME):
         env.select(row)
         env.press(Qt.Key.Key_Left)
         env.press(Qt.Key.Key_Right)
@@ -955,6 +955,29 @@ def test_the_minimum_rpm_has_a_lower_bound(env):
     env.press(Qt.Key.Key_BracketRight)
 
     assert env.settings.ignition_tuning.rpm_min == 500
+
+
+def test_the_rpm_step_moves_by_50(env):
+    """Scenario: Increase the RPM step (the discard of the scenarios is covered in the tuning screen tests)."""
+    env.select(RPM_STEP)
+
+    env.press(Qt.Key.Key_BracketLeft)
+
+    assert env.value(RPM_STEP) == "250 rpm"
+    assert env.saved()["ignition_tuning"]["rpm_step"] == 250
+    assert env.changed == [("ignition_tuning", "rpm_step")]
+
+
+def test_the_rpm_step_has_bounds(env):
+    """Scenario: RPM step bounds."""
+    env.settings.ignition_tuning.rpm_step = 50
+    env.select(RPM_STEP)
+    env.press(Qt.Key.Key_BracketRight)
+    assert env.settings.ignition_tuning.rpm_step == 50
+
+    env.settings.ignition_tuning.rpm_step = 1000
+    env.press(Qt.Key.Key_BracketLeft)
+    assert env.settings.ignition_tuning.rpm_step == 1000
 
 
 def test_settle_time_and_minimum_scenario_time_steps(env):

@@ -3,7 +3,7 @@ from collections.abc import Callable
 from typing import Optional
 
 from PyQt6.QtCore import Qt, QTimer, QUrl
-from PyQt6.QtGui import QFont, QKeyEvent
+from PyQt6.QtGui import QColor, QFont, QKeyEvent, QPalette
 from PyQt6.QtMultimedia import QAudioOutput, QMediaPlayer
 from PyQt6.QtWidgets import QFrame, QHBoxLayout, QLabel, QSizePolicy, QVBoxLayout, QWidget
 
@@ -14,6 +14,8 @@ from app.masterinjection.signal import Signal
 from app.state.event import EventType, VehicleStateChangeEvent
 from app.state.state import vehicle_state
 from app.ui.base.screen import Screen
+from app.ui.components.confirm_dialog import ConfirmDialog
+from app.ui.components.select_field import SelectField, SelectItem
 from app.ui.components.signal_card import SignalCard
 from app.ui.ignition_tuning.analysis import AnalysisStatus, IgnitionAnalysis, ScenarioStats, Tilt
 from app.ui.ignition_tuning.ignition_map_state import IgnitionMapState, ignition_map_state
@@ -30,7 +32,7 @@ _TOP_BAR_SIGNALS = [
     Signal.LAMBDA,
 ]
 
-# Second line of the top bar, before the gear indicator and the RPM band
+# Second line of the top bar, before the `Marcha` and `Faixa` fields
 _SECOND_LINE_SIGNALS = [
     Signal.CLT,
     Signal.IAT,
@@ -51,8 +53,13 @@ _PLAIN_BORDER = "#151515"
 _CURRENT_HEADER_BG = "#1E90FF"
 _DIM_TEXT = "#777777"
 
-_FOOTER_TEXT = ("↑ +1°   ↓ -1°   ←→ Marcha   Espaço Pausa   X Descarta pior   R Resetar   G Zerar inclinação   "
-                "ESC Voltar")
+_FOOTER_TEXT = ("[ +1°   ] -1°   ↑↓ Campo   ←→ Coluna   Enter Selecionar   Delete Descartar   Espaço Pausa   "
+                "R Resetar   G Zerar inclinação   ESC Voltar")
+
+# The focus stops, top to bottom: the `Marcha` field, the `Faixa` field and the scenario columns.
+_GEAR, _BAND, _COLUMNS = 0, 1, 2
+
+_SELECTED_BORDER = "#FFFFFF"
 _EMPTY_TEXT = "Sem amostras ainda: mantenha a faixa de RPM, a marcha e o lambda em malha fechada"
 
 
@@ -91,13 +98,9 @@ def format_inclination(snapshot: GyroSnapshot, max_tilt_deg: float) -> tuple:
     return f"Inclinação: {pitch:+.1f}° {'↓' if pitch > 0 else '↑'}", color
 
 
-def format_gear_indicator(gears: list, shown: int, with_data: list) -> str:
-    """Every configured gear, the shown one in brackets, followed by a dot when it holds scenarios: `4ª•  [5ª]`."""
-    parts = []
-    for gear in sorted(gears):
-        text = f"{gear}ª{'•' if gear in with_data else ''}"
-        parts.append(f"[{text}]" if gear == shown else text)
-    return "  ".join(parts)
+def format_band(bounds: tuple) -> str:
+    """An RPM band as the `Faixa` field and dialog show it: `3000-3200`."""
+    return f"{bounds[0]}-{bounds[1]}"
 
 
 def format_time(seconds: float) -> str:
@@ -128,7 +131,7 @@ def diff_color(diff: Optional[float]) -> str:
 
 
 class ScenarioColumn(QFrame):
-    """One scenario (one ignition offset of the shown gear) of the tuning screen."""
+    """One scenario (one ignition offset of the shown gear and RPM band) of the tuning screen."""
 
     _ROWS = ("header", "time", "ign", "inj", "inj_diff", "map", "map_diff", "pedal", "pedal_diff",
              "lam", "knock")
@@ -138,6 +141,7 @@ class ScenarioColumn(QFrame):
         self.offset = offset
         self.is_best = False
         self.is_current = False
+        self.is_selected = False
         self.labels: dict[str, QLabel] = {}
 
         layout = QVBoxLayout(self)
@@ -156,9 +160,10 @@ class ScenarioColumn(QFrame):
         layout.addStretch()
         self._apply_frame_style()
 
-    def update_from(self, stats: ScenarioStats, is_current: bool):
+    def update_from(self, stats: ScenarioStats, is_current: bool, is_selected: bool = False):
         self.is_best = stats.is_best
         self.is_current = is_current
+        self.is_selected = is_selected
         text = self.labels
         text["header"].setText(format_column_offset(stats.offset))
         text["time"].setText(format_time(stats.time_s))
@@ -179,7 +184,7 @@ class ScenarioColumn(QFrame):
 
     def _apply_frame_style(self):
         # Same border width for every column, so the highlight never shifts the content.
-        color = _BEST_BORDER if self.is_best else _PLAIN_BORDER
+        color = _SELECTED_BORDER if self.is_selected else _BEST_BORDER if self.is_best else _PLAIN_BORDER
         self.setObjectName("scenarioColumn")
         self.setStyleSheet(
             f"#scenarioColumn {{ background-color: black; border: 6px solid {color}; }}")
@@ -187,8 +192,8 @@ class ScenarioColumn(QFrame):
 
 class IgnitionTuningScreen(Screen):
     """
-    Ignition tuning: a very small set of keys (Up, Down, Left, Right, Space, X, R, Esc) moves one global advance
-    offset and compares, per offset and gear, what the engine needed to hold the same speed.
+    Ignition tuning: a very small set of keys ([, ], arrows, Enter, Delete, Space, R, Esc) moves one global
+    advance offset and compares, per offset, gear and RPM band, what the engine needed to hold the same speed.
     """
 
     def __init__(self, close_fn: Callable, state: Optional[IgnitionMapState] = None,
@@ -201,6 +206,12 @@ class IgnitionTuningScreen(Screen):
         self._results = IgnitionResultsLog(self._analysis) if results is None else results
         self._shown_gear = max(self._analysis.gears)
         self._engaged_gear: Optional[int] = None
+        self._shown_band = 0
+        self._rpm_band: Optional[int] = None  # the band the RPM was in at the last telemetry set (None: outside)
+        self._focus = _GEAR  # the focus stop: `Marcha`, `Faixa` or the columns
+        self._selected_offset: Optional[int] = None  # the selected column, by the offset of its scenario
+        self._columns_scope: Optional[tuple] = None  # (gear, band) the columns belong to
+        self._confirm: Optional[ConfirmDialog] = None
         self._clock = clock
         self._active = False
         self._columns: list[ScenarioColumn] = []
@@ -289,13 +300,29 @@ class IgnitionTuningScreen(Screen):
         gear_band = QHBoxLayout(gear_band_widget)
         gear_band.setContentsMargins(0, 0, 0, 0)
         gear_band.setSpacing(0)
-        self.gear_label = self._info_label(22)
-        self.band_label = self._info_label(22)
+        self.gear_field = SelectField("Marcha", self._gear_items, self._shown_gear,
+                                      description="Marcha cujos cenários são mostrados")
+        self.band_field = SelectField("Faixa", self._band_items, self._shown_band,
+                                      description="Faixa de RPM cujos cenários são mostrados")
+        self.gear_field.changed.connect(self._gear_chosen)
+        self.band_field.changed.connect(self._band_chosen)
+        self._fields = (self.gear_field, self.band_field)
         gear_band.addStretch()
-        gear_band.addWidget(self.gear_label)
-        gear_band.addSpacing(30)
-        gear_band.addWidget(self.band_label)
+        for index, field in enumerate(self._fields):
+            if index:
+                gear_band.addSpacing(20)
+            name = self._info_label(16)
+            name.setText(field.title)
+            name.setStyleSheet(f"color: {_DIM_TEXT};")
+            field.setFont(self._bold_font(22))
+            palette = field.palette()
+            palette.setColor(QPalette.ColorRole.WindowText, QColor("white"))
+            field.setPalette(palette)  # the field's own stylesheet (focus border) leaves the text color alone
+            gear_band.addWidget(name)
+            gear_band.addSpacing(6)
+            gear_band.addWidget(field)
         gear_band.addStretch()
+        self._show_focus()
         second.addWidget(gear_band_widget, stretch=2)
         lines.addLayout(second)
         layout.addLayout(lines, stretch=1)
@@ -373,6 +400,11 @@ class IgnitionTuningScreen(Screen):
     def on_deactivated(self):
         self._active = False
         self._refresh_timer.stop()
+        for field in self._fields:
+            if field.dialog is not None:
+                field.dialog.reject()
+        if self._confirm is not None:
+            self._confirm.reject()
         self._writer.set_muted(True)  # a write still pending plays no sound while hidden
         self._results.flush()
 
@@ -384,18 +416,26 @@ class IgnitionTuningScreen(Screen):
         key = event.key()
         if key == Qt.Key.Key_Escape:
             self.close_fn()
-        elif key == Qt.Key.Key_Up:
+        elif key == Qt.Key.Key_BracketLeft:
             self._change_offset(+1)
-        elif key == Qt.Key.Key_Down:
+        elif key == Qt.Key.Key_BracketRight:
             self._change_offset(-1)
+        elif key == Qt.Key.Key_Up:
+            self._set_focus(max(_GEAR, self._focus - 1))
+        elif key == Qt.Key.Key_Down:
+            self._set_focus(min(_COLUMNS, self._focus + 1))
         elif key == Qt.Key.Key_Left:
-            self._shift_gear(-1)
+            self._move_sideways(-1)
         elif key == Qt.Key.Key_Right:
-            self._shift_gear(+1)
+            self._move_sideways(+1)
+        elif key in (Qt.Key.Key_Return, Qt.Key.Key_Enter):
+            if self._focus != _COLUMNS:
+                self._show_fields()  # the dialog compares its choice with what the field holds: make it current
+                self._fields[self._focus].open_dialog()
+        elif key == Qt.Key.Key_Delete:
+            self._ask_discard()
         elif key == Qt.Key.Key_Space:
             self._toggle_pause()
-        elif key == Qt.Key.Key_X:
-            self._discard_worst()
         elif key == Qt.Key.Key_R:
             self._reset()
         elif key == Qt.Key.Key_G:
@@ -417,15 +457,79 @@ class IgnitionTuningScreen(Screen):
             self._play("pause")
         self._refresh()
 
-    def _shift_gear(self, delta: int):
-        gears = sorted(self._analysis.gears)
-        index = gears.index(self._shown_gear) + delta
-        if 0 <= index < len(gears):
-            self._shown_gear = gears[index]
-            self._refresh()
+    def _set_focus(self, stop: int):
+        """Put the focus on a stop: a field shows the focus border, the columns show their selection."""
+        self._focus = stop
+        self._show_focus()
+        self._update_columns()
 
-    def _discard_worst(self):
-        if self._analysis.discard_worst(self._shown_gear, self._state.offset):
+    def _show_focus(self):
+        for position, field in enumerate(self._fields):
+            field.set_focused(position == self._focus)
+
+    def _move_sideways(self, delta: int):
+        """← / →: between the two fields while one has the focus, among the columns while they have it."""
+        if self._focus == _COLUMNS:
+            self._select_column(delta)
+        elif self._focus + delta in (_GEAR, _BAND):
+            self._set_focus(self._focus + delta)
+
+    def _select_column(self, delta: int):
+        offsets = [c.offset for c in self._columns]
+        if self._selected_offset not in offsets:
+            return
+        index = offsets.index(self._selected_offset) + delta
+        if 0 <= index < len(offsets):
+            self._selected_offset = offsets[index]
+            self._update_columns()
+
+    def _show_fields(self):
+        """Make `Marcha` and `Faixa` hold (and show) the gear and the band being shown."""
+        self.gear_field.set_value(self._shown_gear)
+        self.band_field.set_value(self._shown_band)
+
+    def _gear_items(self) -> list:
+        """The `Marcha` dialog: every configured gear, `•` on those holding active scenarios."""
+        with_data = self._analysis.gears_with_data()
+        return [SelectItem(gear, f"{gear}ª", "•" if gear in with_data else "") for gear in sorted(self._analysis.gears)]
+
+    def _band_items(self) -> list:
+        """The `Faixa` dialog: every RPM band, `•` on those holding active scenarios of the shown gear."""
+        with_data = self._analysis.bands_with_data(self._shown_gear)
+        return [SelectItem(index, format_band(bounds), "•" if index in with_data else "")
+                for index, bounds in enumerate(self._analysis.bands)]
+
+    def _gear_chosen(self, gear: int):
+        self._shown_gear = gear
+        self._refresh()
+
+    def _band_chosen(self, band: int):
+        self._shown_band = band
+        self._refresh()
+
+    def _ask_discard(self):
+        """Delete on the selected column: ask first, then discard exactly that scenario."""
+        self._update_columns()
+        if self._focus != _COLUMNS or self._selected_offset is None or self._confirm is not None:
+            return
+        gear, band, offset = self._shown_gear, self._shown_band, self._selected_offset
+        bands = self._analysis.bands
+        where = f"faixa {format_band(bands[band])}" if band < len(bands) else "faixa"
+        dialog = ConfirmDialog("Descartar cenário",
+                               f"Descartar o cenário {format_column_offset(offset)} da marcha {gear}ª, {where}?",
+                               parent=self.window())
+        dialog.confirmed.connect(lambda: self._discard_confirmed(gear, band, offset))
+        dialog.finished.connect(lambda _result: self._confirm_closed())
+        self._confirm = dialog
+        dialog.open()
+
+    def _confirm_closed(self):
+        dialog, self._confirm = self._confirm, None
+        if dialog is not None:
+            dialog.deleteLater()
+
+    def _discard_confirmed(self, gear: int, band: int, offset: int):
+        if self._analysis.discard(gear, band, offset):
             self._play("discard")
             self._results.tick()
             self._refresh()
@@ -450,6 +554,7 @@ class IgnitionTuningScreen(Screen):
         if not self._active:
             return
         self._follow_engaged_gear(signals)
+        self._follow_rpm_band(signals)
         ready = self._analysis.process(signals, self._clock(), self._state.offset, self._state.is_loaded(),
                                        self._tilt())
         self._results.tick()
@@ -462,12 +567,18 @@ class IgnitionTuningScreen(Screen):
         return Tilt(snapshot.status is not GyroStatus.DISABLED, snapshot.pitch)
 
     def on_setting_changed(self, section: str, key: str):
-        """A setting was changed on the Settings screen. A new RPM band ends the results of the current run first."""
+        """
+        A setting was changed on the Settings screen. A new RPM range or step ends the results of the current
+        run first, and the shown band becomes the one that holds the current RPM.
+        """
         if section != "ignition_tuning":
             return
         if self._analysis.band_differs_from_config():
-            self._results.end_run()  # written with the band the scenarios were analysed with
-        self._analysis.reload_settings()
+            self._results.end_run()  # written with the bands the scenarios were analysed with
+        if self._analysis.reload_settings():
+            current = vehicle_state.get(Signal.RPM)
+            self._rpm_band = None if current is None else self._analysis.band_of(current.value)
+            self._shown_band = self._rpm_band if self._rpm_band is not None else 0
         self._refresh()
 
     def flush_results(self):
@@ -484,6 +595,17 @@ class IgnitionTuningScreen(Screen):
             self._engaged_gear = gear
             if gear in self._analysis.gears:
                 self._shown_gear = gear
+
+    def _follow_rpm_band(self, signals: dict):
+        """The shown band follows the RPM each time it moves into a different band; outside every band it stays."""
+        parsed = signals.get(Signal.RPM)
+        if parsed is None:
+            return
+        band = self._analysis.band_of(parsed.value)
+        if band != self._rpm_band:
+            self._rpm_band = band
+            if band is not None:
+                self._shown_band = band
 
     def _on_write_finished(self):
         self._analysis.write_finished(self._clock())
@@ -504,9 +626,7 @@ class IgnitionTuningScreen(Screen):
         for signal, card in (*self._top_bar_cards.items(), *self._second_line_cards.items()):
             data = vehicle_state.get(signal)
             card.set_value(data.value_str if data else "--")
-        self.gear_label.setText(format_gear_indicator(
-            self._analysis.gears, self._shown_gear, self._analysis.gears_with_data()))
-        self.band_label.setText(f"Faixa {self._analysis.rpm_min}-{self._analysis.rpm_max}")
+        self._show_fields()
         self.offset_label.setText(format_offset(self._state.offset))
         status = self._analysis.status(vehicle_state.get_all(), self._clock(), self._state.is_loaded(), self._tilt())
         self.status_label.setText(status.value)
@@ -516,13 +636,33 @@ class IgnitionTuningScreen(Screen):
         self.inclination_label.setStyleSheet(f"color: {color}; border: 3px solid {color}; margin: 12px 0px; padding: 2px 8px;")
 
     def _update_columns(self):
-        stats = self._analysis.scenarios(self._shown_gear)
+        stats = self._analysis.scenarios(self._shown_gear, self._shown_band)
         offsets = [s.offset for s in stats]
+        self._reconcile_selection(offsets)
         if offsets != [c.offset for c in self._columns]:
             self._rebuild_columns(offsets)
+        show_selection = self._focus == _COLUMNS
         for column, scenario in zip(self._columns, stats):
-            column.update_from(scenario, scenario.offset == self._state.offset)
+            column.update_from(scenario, scenario.offset == self._state.offset,
+                               show_selection and scenario.offset == self._selected_offset)
         self.empty_label.setVisible(not stats)
+
+    def _reconcile_selection(self, offsets: list):
+        """
+        Keep the selected column on its scenario. A change of gear or band drops it; a vanished scenario
+        hands it to the column that took its position (or the last one). With the focus on the columns and
+        nothing selected, it goes to the column of the current offset, else to the first one.
+        """
+        scope = (self._shown_gear, self._shown_band)
+        if scope != self._columns_scope:
+            self._columns_scope = scope
+            self._selected_offset = None
+        elif self._selected_offset is not None and self._selected_offset not in offsets:
+            old = [c.offset for c in self._columns]
+            position = old.index(self._selected_offset) if self._selected_offset in old else len(offsets)
+            self._selected_offset = offsets[min(position, len(offsets) - 1)] if offsets else None
+        if self._focus == _COLUMNS and self._selected_offset is None and offsets:
+            self._selected_offset = self._state.offset if self._state.offset in offsets else offsets[0]
 
     def _rebuild_columns(self, offsets: list):
         for column in self._columns:

@@ -17,10 +17,10 @@ START = datetime(2026, 10, 15, 14, 3, 9)
 class Env:
     """An analysis feeding a results log in a temporary directory, with a clock the test moves by hand."""
 
-    def __init__(self, directory):
+    def __init__(self, directory, **analysis):
         self.directory = directory
-        self.analysis = IgnitionAnalysis(rpm_min=2900, rpm_max=3100, gears=[4, 5], settle_seconds=0,
-                                         min_scenario_seconds=10)
+        settings = dict(rpm_min=2900, rpm_max=3100, gears=[4, 5], settle_seconds=0, min_scenario_seconds=10)
+        self.analysis = IgnitionAnalysis(**{**settings, **analysis})
         self.t = 0.0
         self.offset = 0
         self.wall = START
@@ -48,6 +48,14 @@ class Env:
 @pytest.fixture
 def env(tmp_path):
     return Env(tmp_path)
+
+
+def discard_worst(env, band=0, gear=5):
+    """Setup helper: discard the eligible scenario with the highest mean injection time that is not the current one."""
+    eligible = [s for s in env.analysis.scenarios(gear, band) if s.eligible]
+    worst = max(eligible, key=lambda s: (s.inj_pulse, -s.offset))
+    assert worst.offset != env.offset and len(eligible) >= 2
+    return env.analysis.discard(gear, band, worst.offset)
 
 
 def eligible_pair(env, gear=5, pulses=(110, 108), **fields):
@@ -158,10 +166,47 @@ def test_both_gears_are_in_one_file_ordered_by_gear(env):
     assert [row[:2] for row in env.rows()[1:]] == [["4", "0"], ["5", "0"]]
 
 
+def test_each_row_carries_the_bounds_of_its_own_band_ordered_by_band(tmp_path):
+    """Scenario: Bands in one file."""
+    env = Env(tmp_path, rpm_min=3000, rpm_max=3400, rpm_step=200)
+    env.sample(2, rpm=3250)  # the band 3200 to 3400 first, so the order cannot come from the arrival
+    env.sample(2, rpm=3050)
+    env.offset = 1
+    env.sample(2, rpm=3250)
+    env.log.flush()
+
+    assert [row[:4] for row in env.rows()[1:]] == [
+        ["5", "0", "3000", "3200"], ["5", "0", "3200", "3400"], ["5", "1", "3200", "3400"]]
+
+
+def test_bands_are_ordered_inside_each_gear(tmp_path):
+    env = Env(tmp_path, rpm_min=3000, rpm_max=3400, rpm_step=200)
+    env.sample(2, gear=5, rpm=3050)
+    env.sample(2, gear=4, rpm=3250)
+    env.sample(2, gear=4, rpm=3050)
+    env.log.flush()
+
+    assert [row[:4] for row in env.rows()[1:]] == [
+        ["4", "0", "3000", "3200"], ["4", "0", "3200", "3400"], ["5", "0", "3000", "3200"]]
+
+
+def test_a_discarded_scenario_keeps_the_bounds_of_its_band(tmp_path):
+    env = Env(tmp_path, rpm_min=3000, rpm_max=3400, rpm_step=200)
+    for offset, pulse in enumerate((112, 110, 108)):
+        env.offset = offset
+        env.sample(40, rpm=3250, pulse=pulse)
+    env.sample(2, rpm=3050)  # a scenario of the other band, untouched by the discard
+    assert discard_worst(env, 1)
+    env.log.flush()
+
+    discarded = [row for row in env.rows()[1:] if row[17] == "1"]
+    assert [row[:4] for row in discarded] == [["5", "0", "3200", "3400"]]
+
+
 def discard_the_first_scenario(env):
     """Gear 5 with three eligible scenarios; the worst (offset 0) is discarded; the offset ends at +2."""
     eligible_pair(env, pulses=(112, 110, 108))
-    assert env.analysis.discard_worst(5, env.offset)
+    assert discard_worst(env)
     env.log.flush()
 
 
@@ -181,7 +226,7 @@ def test_a_discard_is_recorded_by_the_next_write(env):
     env.log.flush()
     assert [row[17] for row in env.rows()[1:]] == ["0", "0", "0"]
 
-    env.analysis.discard_worst(5, env.offset)
+    discard_worst(env)
     env.log.flush()
 
     assert [row[17] for row in env.rows()[1:]] == ["1", "0", "0"]

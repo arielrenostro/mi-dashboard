@@ -29,7 +29,7 @@ Each section and key SHALL be optional. A missing section or key SHALL take its 
 - **THEN** `baudrate` is `115200` and `mock` is empty
 
 ### Requirement: Supported settings
-The system SHALL support the following settings and defaults.
+The system SHALL support the following settings and defaults. An `ignition_tuning.rpm_min`, `ignition_tuning.rpm_max` or `ignition_tuning.rpm_step` that is not a whole number greater than 0 (a boolean is not a number) SHALL take its default, and an `rpm_max` below `rpm_min` SHALL be replaced by `rpm_min` plus `rpm_step`, so the configuration always yields a valid range and step.
 
 | Key | Meaning | Default |
 |---|---|---|
@@ -46,8 +46,9 @@ The system SHALL support the following settings and defaults.
 | `ve_calibration.ve_sound` | Audio played after VE rows are written to the ECU | `alarm.wav` |
 | `ve_calibration.closed_sound` | Audio played when the close-loop key is pressed | `alarm.wav` |
 | `ve_calibration.open_sound` | Audio played when the open-loop key is pressed | `alarm.wav` |
-| `ignition_tuning.rpm_min` | Lower RPM bound (inclusive) of the analysed band | `2900` |
-| `ignition_tuning.rpm_max` | Upper RPM bound (inclusive) of the analysed band | `3100` |
+| `ignition_tuning.rpm_min` | Lower RPM bound (inclusive) of the analysed range, where the first RPM band starts | `2900` |
+| `ignition_tuning.rpm_max` | Upper RPM bound (inclusive) of the analysed range | `3100` |
+| `ignition_tuning.rpm_step` | Width in RPM of each RPM band the range is split into | `200` |
 | `ignition_tuning.gears` | List of gears in which samples are analysed | `[5]` |
 | `ignition_tuning.max_map_kpa` | Highest MAP axis value (inclusive) of the rows changed by the advance offset | `70` |
 | `ignition_tuning.max_ignition` | Highest raw ignition value (degrees) a cell can reach | `50` |
@@ -57,7 +58,7 @@ The system SHALL support the following settings and defaults.
 | `ignition_tuning.ready_sound` | Audio played when the current scenario has enough analysed time | `alarm.wav` |
 | `ignition_tuning.pause_sound` | Audio played when the analysis is paused | `alarm.wav` |
 | `ignition_tuning.resume_sound` | Audio played when the analysis is resumed | `alarm.wav` |
-| `ignition_tuning.discard_sound` | Audio played when the worst scenario is discarded | `alarm.wav` |
+| `ignition_tuning.discard_sound` | Audio played when a scenario is discarded | `alarm.wav` |
 
 #### Scenario: Mock selected by configuration
 - **WHEN** `connection.mock` is a non-empty path
@@ -77,11 +78,27 @@ The system SHALL support the following settings and defaults.
 
 #### Scenario: Ignition tuning defaults
 - **WHEN** the configuration has no `ignition_tuning` section
-- **THEN** the band is 2900 to 3100 RPM, the analysed gears are `[5]`, the MAP limit is 70, the ceiling is 50, settling is 5 seconds and the minimum scenario time is 20 seconds
+- **THEN** the range is 2900 to 3100 RPM in bands of 200 RPM (a single band), the analysed gears are `[5]`, the MAP limit is 70, the ceiling is 50, settling is 5 seconds and the minimum scenario time is 20 seconds
 
 #### Scenario: Ignition tuning band configured
 - **WHEN** `ignition_tuning.rpm_min` is `3400` and `ignition_tuning.rpm_max` is `3600`
 - **THEN** only samples with RPM from 3400 to 3600 are analysed
+
+#### Scenario: Ignition tuning step configured
+- **WHEN** `ignition_tuning.rpm_min` is `2000`, `ignition_tuning.rpm_max` is `5000` and `ignition_tuning.rpm_step` is `500`
+- **THEN** the analysis has six RPM bands of 500 RPM, from 2000 to 5000
+
+#### Scenario: Invalid step
+- **WHEN** `ignition_tuning.rpm_step` is `"abc"`, `0`, `-100` or `150.5`
+- **THEN** the step is 200
+
+#### Scenario: Invalid range values
+- **WHEN** `ignition_tuning.rpm_min` or `ignition_tuning.rpm_max` is not a positive whole number
+- **THEN** the invalid one takes its default (2900 for the minimum, 3100 for the maximum)
+
+#### Scenario: Maximum below the minimum
+- **WHEN** `ignition_tuning.rpm_min` is `4000` and `ignition_tuning.rpm_max` is `3000`
+- **THEN** the minimum is 4000 and the maximum is 4200 (the minimum plus the step)
 
 #### Scenario: Ignition tuning gears configured
 - **WHEN** `ignition_tuning.gears` is `[4, 5]`
@@ -172,7 +189,7 @@ Every setting of the configuration file SHALL be editable on the Settings screen
 
 #### Scenario: Setting with a row
 - **WHEN** the settings of the configuration are compared with the rows of the Settings screen and the exceptions
-- **THEN** `gyro.port`, `ignition_tuning.max_tilt_deg`, `ignition_tuning.rpm_min`, `ignition_tuning.rpm_max`, `ignition_tuning.settle_seconds` and `ignition_tuning.min_scenario_seconds` have a row
+- **THEN** `gyro.port`, `ignition_tuning.max_tilt_deg`, `ignition_tuning.rpm_min`, `ignition_tuning.rpm_max`, `ignition_tuning.rpm_step`, `ignition_tuning.settle_seconds` and `ignition_tuning.min_scenario_seconds` have a row
 
 #### Scenario: Setting without a row
 - **WHEN** a setting exists in the configuration that has no Settings screen row and is not in the list of exceptions

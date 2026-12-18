@@ -6,6 +6,9 @@ from typing import Any, List, Optional
 logger = logging.getLogger(__name__)
 
 DEFAULT_MAX_TILT_DEG = 3
+DEFAULT_RPM_MIN = 2900
+DEFAULT_RPM_MAX = 3100
+DEFAULT_RPM_STEP = 200
 
 
 class AppConfigDashboard:
@@ -46,8 +49,11 @@ class AppConfigVeCalibration:
 class AppConfigIgnitionTuning:
 
     def __init__(self, config_dict: dict):
-        self.rpm_min: int = config_dict.get('rpm_min', 2900)
-        self.rpm_max: int = config_dict.get('rpm_max', 3100)
+        self.rpm_min: int = self._rpm(config_dict.get('rpm_min'), DEFAULT_RPM_MIN)
+        self.rpm_step: int = self._rpm(config_dict.get('rpm_step'), DEFAULT_RPM_STEP)
+        self.rpm_max: int = self._rpm(config_dict.get('rpm_max'), DEFAULT_RPM_MAX)
+        if self.rpm_max < self.rpm_min:
+            self.rpm_max = self.rpm_min + self.rpm_step
         self.gears: list[int] = self._gears(config_dict.get('gears'))
         self.max_map_kpa: int = config_dict.get('max_map_kpa', 70)
         self.max_ignition: int = config_dict.get('max_ignition', 50)
@@ -59,6 +65,13 @@ class AppConfigIgnitionTuning:
         self.resume_sound: str = config_dict.get('resume_sound', 'alarm.wav')
         self.discard_sound: str = config_dict.get('discard_sound', 'alarm.wav')
         self.max_tilt_deg: float = self._tilt(config_dict.get('max_tilt_deg'))
+
+    @staticmethod
+    def _rpm(value, default: int) -> int:
+        """A whole number greater than 0 (a boolean is not a number); anything else takes the default."""
+        if isinstance(value, int) and not isinstance(value, bool) and value > 0:
+            return value
+        return default
 
     @staticmethod
     def _gears(value) -> list[int]:

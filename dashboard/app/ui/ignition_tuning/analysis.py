@@ -1,4 +1,5 @@
 import enum
+import math
 from dataclasses import dataclass, field
 from typing import Dict, List, NamedTuple, Optional, Tuple
 
@@ -16,6 +17,29 @@ _REQUIRED = (
 
 # Sensors compared between scenarios; lower is better for all of them.
 COMPARED = (Signal.INJ_PULSE, Signal.MAP, Signal.PEDAL)
+
+
+def rpm_bands(rpm_min: int, rpm_max: int, rpm_step: int) -> List[Tuple[int, int]]:
+    """
+    The RPM bands of the analysed range, as ascending `(lower, upper)` bounds: bins of `rpm_step` RPM from
+    `rpm_min`, none going above `rpm_max` (so the last one is shorter when the range is not a multiple of the
+    step), and at least one.
+    """
+    count = max(1, math.ceil((rpm_max - rpm_min) / rpm_step))
+    return [(rpm_min + k * rpm_step, min(rpm_min + (k + 1) * rpm_step, rpm_max)) for k in range(count)]
+
+
+def band_index(bands: List[Tuple[int, int]], rpm: float) -> Optional[int]:
+    """
+    The index of the band that holds `rpm`, or None. A band holds its lower bound up to, but not including,
+    its upper bound; the last band also holds the upper bound of the range.
+    """
+    if not bands or rpm < bands[0][0] or rpm > bands[-1][1]:
+        return None
+    for index, (_, upper) in enumerate(bands):
+        if rpm < upper:
+            return index
+    return len(bands) - 1
 
 
 class Tilt(NamedTuple):
@@ -54,6 +78,10 @@ class ScenarioStats:
     diff: Dict[Signal, Optional[float]] = field(default_factory=dict)
     is_best: bool = False
     discarded: bool = False
+    # The RPM band the scenario belongs to: its index in the analysis' bands and its bounds in RPM.
+    band: int = 0
+    rpm_min: int = 0
+    rpm_max: int = 0
 
 
 class _Accumulator:
@@ -66,23 +94,24 @@ class _Accumulator:
 
 class IgnitionAnalysis:
     """
-    Filters telemetry and accumulates it per gear and ignition offset. The offset is global; scenarios are
-    only ever compared inside one gear. No Qt, no clock: the caller passes a monotonic timestamp (seconds)
+    Filters telemetry and accumulates it per gear, RPM band and ignition offset. The offset is global; scenarios
+    are only ever compared inside one gear and one band. No Qt, no clock: the caller passes a monotonic timestamp (seconds)
     with every telemetry set and every event.
     """
 
     def __init__(self, rpm_min: Optional[int] = None, rpm_max: Optional[int] = None,
-                 gears: Optional[List[int]] = None, settle_seconds: Optional[float] = None,
+                 rpm_step: Optional[int] = None, gears: Optional[List[int]] = None, settle_seconds: Optional[float] = None,
                  min_scenario_seconds: Optional[float] = None, max_tilt_deg: Optional[float] = None):
         cfg = config.ignition_tuning
         self.rpm_min = cfg.rpm_min if rpm_min is None else rpm_min
         self.rpm_max = cfg.rpm_max if rpm_max is None else rpm_max
+        self.rpm_step = cfg.rpm_step if rpm_step is None else rpm_step
         self.gears = list(cfg.gears if gears is None else gears)
         self.settle_seconds = cfg.settle_seconds if settle_seconds is None else settle_seconds
         self.min_scenario_seconds = cfg.min_scenario_seconds if min_scenario_seconds is None else min_scenario_seconds
         self.max_tilt_deg = cfg.max_tilt_deg if max_tilt_deg is None else max_tilt_deg
         self.paused = False
-        self._scenarios: Dict[Tuple[int, int], _Accumulator] = {}  # (gear, offset) -> accumulator
+        self._scenarios: Dict[Tuple[int, int, int], _Accumulator] = {}  # (gear, band, offset) -> accumulator
         self._discarded: List[ScenarioStats] = []
         # Increases with every accepted sample, discard and reset, so a consumer can tell "changed".
         self.revision = 0
@@ -90,7 +119,21 @@ class IgnitionAnalysis:
         self._settle_until: Optional[float] = None
         self._loop_closed = False
         self._tilt_ok = False  # the inclination condition held at the previous set (false while it is not required)
-        self._prev: Optional[tuple] = None  # (time, knock, offset, gear) of the previous sample of the current run
+        self._prev: Optional[tuple] = None  # (time, knock, offset, gear, band) of the previous sample of the run
+        self._bands_key: Optional[tuple] = None
+        self._bands: List[Tuple[int, int]] = []
+
+    @property
+    def bands(self) -> List[Tuple[int, int]]:
+        """The RPM bands of the analysed range as `(lower, upper)` bounds, ascending (see `rpm_bands`)."""
+        key = (self.rpm_min, self.rpm_max, self.rpm_step)
+        if key != self._bands_key:
+            self._bands, self._bands_key = rpm_bands(*key), key
+        return list(self._bands)
+
+    def band_of(self, rpm: float) -> Optional[int]:
+        """The index of the band that holds `rpm`, None outside every band."""
+        return band_index(self.bands, rpm)
 
     # ── Events ───────────────────────────────────────────────────────────────
 
@@ -116,7 +159,7 @@ class IgnitionAnalysis:
             self._prev = None
 
     def reset(self):
-        """Forget every scenario of every gear (discarded ones included) and start from a clean, running analysis."""
+        """Forget every scenario of every gear and band (discarded ones included) and start from a clean, running analysis."""
         self._scenarios.clear()
         self._discarded.clear()
         self.revision += 1
@@ -125,43 +168,37 @@ class IgnitionAnalysis:
         self._settle_until = None
         self._prev = None
 
-    def discard_worst(self, gear: int, current_offset: int) -> bool:
+    def discard(self, gear: int, band: int, offset: int) -> bool:
         """
-        Drop the worst eligible scenario of `gear` (highest mean injection time, ties to the lower offset).
-        Nothing is dropped with fewer than two eligible scenarios in that gear, nor when the worst one is the
-        scenario of `current_offset`. The dropped scenario is kept, flagged, among `discarded()`.
-        Returns whether a scenario was dropped.
+        Drop the active scenario of `gear`, RPM `band` and `offset`, eligible or not, current or not. Other
+        scenarios are untouched. The dropped scenario is kept, flagged, among `discarded()`; sampling at that
+        key again starts a new scenario from zero. Returns whether a scenario was dropped (False when there
+        is no such active scenario).
         """
-        eligible = [s for s in self.scenarios(gear) if s.eligible]
-        if len(eligible) < 2:
+        acc = self._scenarios.pop((gear, band, offset), None)
+        if acc is None:
             return False
-        worst = eligible[0]
-        for s in eligible[1:]:
-            if s.inj_pulse > worst.inj_pulse:
-                worst = s
-        if worst.offset == current_offset:
-            return False
-        acc = self._scenarios.pop((gear, worst.offset))
-        self._discarded.append(self._stats(gear, worst.offset, acc, discarded=True))
-        if self._prev is not None and self._prev[2:] == (worst.offset, gear):
+        self._discarded.append(self._stats(gear, band, offset, acc, discarded=True))
+        if self._prev is not None and self._prev[2:] == (offset, gear, band):
             self._prev = None
         self.revision += 1
         return True
 
     def band_differs_from_config(self) -> bool:
-        """Whether the configured RPM band is no longer the one the scenarios were analysed with."""
+        """Whether the configured RPM range or step is no longer the one the scenarios were analysed with."""
         cfg = config.ignition_tuning
-        return (cfg.rpm_min, cfg.rpm_max) != (self.rpm_min, self.rpm_max)
+        return (cfg.rpm_min, cfg.rpm_max, cfg.rpm_step) != (self.rpm_min, self.rpm_max, self.rpm_step)
 
     def reload_settings(self) -> bool:
         """
-        Take the RPM band, the settle time, the minimum scenario time and the tilt limit from the configuration.
-        A new RPM band discards the scenarios of every gear (scenarios of different bands are not comparable);
-        nothing else changes: the pause, the offset and the ECU are left alone. Returns whether the band changed.
+        Take the RPM range and step, the settle time, the minimum scenario time and the tilt limit from the
+        configuration. A new range or step discards the scenarios of every gear and band (scenarios of
+        different bands are not comparable); nothing else changes: the pause, the offset and the ECU are left
+        alone. Returns whether the bands changed.
         """
         band_changed = self.band_differs_from_config()
         cfg = config.ignition_tuning
-        self.rpm_min, self.rpm_max = cfg.rpm_min, cfg.rpm_max
+        self.rpm_min, self.rpm_max, self.rpm_step = cfg.rpm_min, cfg.rpm_max, cfg.rpm_step
         self.settle_seconds = cfg.settle_seconds
         self.min_scenario_seconds = cfg.min_scenario_seconds
         self.max_tilt_deg = cfg.max_tilt_deg
@@ -188,21 +225,22 @@ class IgnitionAnalysis:
             return False
 
         gear = int(signals[Signal.GEAR].value)
-        acc = self._scenarios.setdefault((gear, offset), _Accumulator())
+        band = self.band_of(signals[Signal.RPM].value)
+        acc = self._scenarios.setdefault((gear, band, offset), _Accumulator())
         before = acc.time_s
         knock = int(signals[Signal.KNOCK].value)
 
         if self._prev is not None:
-            prev_time, prev_knock, prev_offset, prev_gear = self._prev
+            prev_time, prev_knock, prev_offset, prev_gear, prev_band = self._prev
             dt = now - prev_time
-            if (prev_offset, prev_gear) == (offset, gear) and 0 < dt <= GAP_LIMIT_SECONDS:
+            if (prev_offset, prev_gear, prev_band) == (offset, gear, band) and 0 < dt <= GAP_LIMIT_SECONDS:
                 acc.time_s += dt
                 acc.knock += max(0, knock - prev_knock)
 
         acc.samples += 1
         for signal in acc.sums:
             acc.sums[signal] += signals[signal].value
-        self._prev = (now, knock, offset, gear)
+        self._prev = (now, knock, offset, gear, band)
         self.revision += 1
 
         return before < self.min_scenario_seconds <= acc.time_s
@@ -225,10 +263,13 @@ class IgnitionAnalysis:
             return AnalysisStatus.OUT_OF_RANGE
         return AnalysisStatus.ANALYSING
 
-    def scenarios(self, gear: int) -> List[ScenarioStats]:
-        """The active scenarios of one gear in ascending offset order, with percentage differences and best flag."""
-        offsets = sorted(offset for g, offset in self._scenarios if g == gear)
-        stats = [self._stats(gear, offset, self._scenarios[(gear, offset)]) for offset in offsets]
+    def scenarios(self, gear: int, band: int = 0) -> List[ScenarioStats]:
+        """
+        The active scenarios of one gear and RPM band in ascending offset order, with percentage differences
+        and best flag. Scenarios of other gears and bands are never compared with these.
+        """
+        offsets = sorted(offset for g, b, offset in self._scenarios if (g, b) == (gear, band))
+        stats = [self._stats(gear, band, offset, self._scenarios[(gear, band, offset)]) for offset in offsets]
 
         eligible = [s for s in stats if s.eligible]
         means = {Signal.INJ_PULSE: "inj_pulse", Signal.MAP: "map", Signal.PEDAL: "pedal"}
@@ -248,7 +289,11 @@ class IgnitionAnalysis:
 
     def gears_with_data(self) -> List[int]:
         """The gears that hold at least one active scenario, ascending."""
-        return sorted({gear for gear, _ in self._scenarios})
+        return sorted({gear for gear, _, _ in self._scenarios})
+
+    def bands_with_data(self, gear: int) -> List[int]:
+        """The indices of the RPM bands in which `gear` holds at least one active scenario, ascending."""
+        return sorted({band for g, band, _ in self._scenarios if g == gear})
 
     def discarded(self) -> List[ScenarioStats]:
         """The discarded scenarios, in the order they were discarded, as they were when discarded."""
@@ -256,8 +301,10 @@ class IgnitionAnalysis:
 
     # ── Internals ────────────────────────────────────────────────────────────
 
-    def _stats(self, gear: int, offset: int, acc: _Accumulator, discarded: bool = False) -> ScenarioStats:
+    def _stats(self, gear: int, band: int, offset: int, acc: _Accumulator, discarded: bool = False) -> ScenarioStats:
         n = acc.samples
+        bands = self.bands
+        low, high = bands[band] if band < len(bands) else (self.rpm_min, self.rpm_max)
         return ScenarioStats(
             offset=offset,
             gear=gear,
@@ -271,6 +318,9 @@ class IgnitionAnalysis:
             knock=acc.knock,
             eligible=acc.time_s >= self.min_scenario_seconds,
             discarded=discarded,
+            band=band,
+            rpm_min=low,
+            rpm_max=high,
         )
 
     def _track_lambda_loop(self, signals: dict, now: float):
@@ -301,6 +351,6 @@ class IgnitionAnalysis:
     def _conditions_met(self, signals: dict) -> bool:
         if any(signal not in signals for signal in _REQUIRED):
             return False
-        return (self.rpm_min <= signals[Signal.RPM].value <= self.rpm_max
+        return (self.band_of(signals[Signal.RPM].value) is not None
                 and signals[Signal.GEAR].value in self.gears
                 and signals[Signal.LAMBDA_LOOP].value in (1, 2))

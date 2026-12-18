@@ -87,6 +87,7 @@ Settings are loaded from `config.json` in the working directory (`dashboard/conf
   "ignition_tuning": {
     "rpm_min": 2900,
     "rpm_max": 3100,
+    "rpm_step": 200,
     "gears": [4, 5],
     "max_map_kpa": 70,
     "max_tilt_deg": 3
@@ -115,7 +116,8 @@ The Settings screen (**F12**) saves changes to this same file: it re-reads the f
 | `dashboard.graph_x_size` | Number of samples kept in each graph buffer |
 | `ve_calibration.ve_sound` | `.wav` played after VE rows are written to the ECU |
 | `ve_calibration.closed_sound` / `open_sound` | `.wav` files played when the lambda loop is closed / opened |
-| `ignition_tuning.rpm_min` / `rpm_max` | RPM band (inclusive) analysed on the ignition tuning screen; default `2900` / `3100` |
+| `ignition_tuning.rpm_min` / `rpm_max` | RPM range (inclusive) analysed on the ignition tuning screen; default `2900` / `3100`. An invalid value takes its default and a `rpm_max` below `rpm_min` becomes `rpm_min + rpm_step` |
+| `ignition_tuning.rpm_step` | Width in RPM of the bands the range is split into; each band has its own columns; default `200` (so the default range is a single band) |
 | `ignition_tuning.gears` | List of gears in which samples are analysed, each with its own columns; default `[5]` |
 | `ignition_tuning.max_map_kpa` | Highest MAP axis value (kPa) of the ignition rows the offset changes; rows above stay untouched; default `70` |
 | `ignition_tuning.max_ignition` | Highest raw ignition value (degrees) a cell can reach; default `50` |
@@ -123,7 +125,7 @@ The Settings screen (**F12**) saves changes to this same file: it re-reads the f
 | `ignition_tuning.min_scenario_seconds` | Analysed seconds a scenario needs before it is compared; default `20` |
 | `ignition_tuning.max_tilt_deg` | Highest absolute pitch (degrees) at which the ignition analysis samples, when the inclinometer is configured; default `3` |
 | `gyro.port` | COM port of the inclinometer; `""` (default) means there is none. When set, the inclinometer is **required** by the ignition analysis. The link is fixed at 115200 baud |
-| `ignition_tuning.write_sound` / `ready_sound` / `pause_sound` / `resume_sound` / `discard_sound` | `.wav` cues: ignition rows written, scenario has enough time, analysis paused / resumed, worst scenario discarded |
+| `ignition_tuning.write_sound` / `ready_sound` / `pause_sound` / `resume_sound` / `discard_sound` | `.wav` cues: ignition rows written, scenario has enough time, analysis paused / resumed, scenario discarded |
 
 Signal definitions (name, ECU index, unit, limits, graph color, alarm thresholds) are in `app/masterinjection/signal.py`.
 
@@ -157,8 +159,8 @@ Correct the ECU's 16×16 VE (volumetric efficiency) map **while driving**. The c
 
 Built for the road: hold a steady RPM in a fixed gear and read, column by column, what the engine needed to keep the same speed.
 
-1. Hold a steady RPM inside the band (`ignition_tuning.rpm_min` – `rpm_max`) in a configured gear, on level ground, with the lambda loop closed.
-2. Raise the advance 1° with **↑**. The app writes the new map, waits for it to settle and starts a new column.
+1. Hold a steady RPM inside the range (`ignition_tuning.rpm_min` – `rpm_max`) in a configured gear, on level ground, with the lambda loop closed.
+2. Raise the advance 1° with **[**. The app writes the new map, waits for it to settle and starts a new column.
 3. Repeat, watching the columns fill up.
 4. Note the best offset (green border) and press **R** to restore the original map when done.
 
@@ -172,11 +174,12 @@ Built for the road: hold a steady RPM in a fixed gear and read, column by column
 
 - the **green border** marks the column with the lowest mean injection time (needs at least two columns with enough analysed time)
 - the **blue header** marks the offset currently applied
-- **Space** pauses (hill ahead), **X** discards the worst column, **R** restores the original map (see [Keyboard shortcuts](#keyboard-shortcuts))
+- **Space** pauses (hill ahead), **Delete** discards the selected column (after a confirmation), **R** restores the original map (see [Keyboard shortcuts](#keyboard-shortcuts))
 
 **Also:**
 
-- **Several gears** can be analysed in the same session (`ignition_tuning.gears`, for example `[4, 5]`). The screen shows one gear at a time, follows the engaged gear, and **←** / **→** look at the other one. Comparisons are always made inside a gear.
+- **Several gears** can be analysed in the same session (`ignition_tuning.gears`, for example `[4, 5]`). The screen shows one gear at a time and follows the engaged gear; the `Marcha` field (**↑**, **Enter**) lists the others. Comparisons are always made inside a gear.
+- **RPM bands** — the range is split into bands of `ignition_tuning.rpm_step` RPM (for example 2000–4000 in steps of 200 gives ten bands), all accumulating at once, because the offset applies to every RPM. The `Faixa` field follows the RPM; **↑ / ↓** to it and **Enter** list every band (`•` on those holding data). Comparisons are made inside a gear *and* a band, so one sweep of offsets can show the best advance at several RPMs. Changing the range or the step discards the scenarios.
 - **Sounds** confirm each write, pause, discard and a column that gathered enough time, so the driver does not need to look at the screen.
 
 ![Ignition tuning screen](../docs/ignition_tuning.png)
@@ -261,7 +264,8 @@ Opened with **F12** (or from the Home menu). Edits `config.json` from the keyboa
 | **Ver calibração** | Enter | sends `#KP`: the device reports the offsets and gains it uses, shown in the `Calibração:` line |
 | **Restaurar calibração** | Enter, Enter | sends `#KR` (offset 0, gain 1) on the second Enter; any other key cancels. Clears the zero |
 | **Inclinação máxima** | [ / ] | `ignition_tuning.max_tilt_deg`, 0.5° steps |
-| **RPM mínimo** / **RPM máximo** | [ / ] | the analysed band, 100 rpm steps. Changing it discards the scenarios of the current run (its results file is closed first, with the old band) |
+| **RPM mínimo** / **RPM máximo** | [ / ] | the analysed range, 100 rpm steps. Changing it discards the scenarios of the current run (its results file is closed first, with the old bands) |
+| **Passo de RPM** | [ / ] | `ignition_tuning.rpm_step`, 50 rpm steps (50 to 1000): the width of each RPM band. Changing it discards the scenarios like the range does |
 | **Estabilização** | [ / ] | `ignition_tuning.settle_seconds`, 1 s steps |
 | **Tempo mínimo do cenário** | [ / ] | `ignition_tuning.min_scenario_seconds`, 5 s steps |
 
@@ -300,21 +304,22 @@ Live viewer and editor of the ECU's 16×16 fuel map while the engine is running,
 
 Built to be used while driving, with almost no looking: the driver holds a steady RPM in a fixed gear on a flat road, raises the advance one degree at a time and the screen shows what the engine needed to keep the same speed. (The optional [inclinometer](#inclinometer-optional) enforces the "flat".)
 
-- **Offset** — **↑ / ↓** move one global advance offset by ±1°.
+- **Offset** — **[** raises and **]** lowers one global advance offset by 1° (**↑ / ↓** do nothing here).
   - It is applied to every column of the ignition rows (`#I01`..`#I16`) whose MAP axis value is at or below `ignition_tuning.max_map_kpa`; higher rows are never touched.
   - The written map is always `original + offset` (clamped to 0..`max_ignition`), so cells clamped at 0 return to their original value when the offset comes back up.
   - Writes go to ECU RAM only: a power cycle restores the stored map.
 - **Inclination box** — in the top bar, next to the temperatures; see [Inclinometer](#inclinometer-optional) for its states. **G** zeroes the inclinometer and changes nothing else.
-- **Top bar** — two lines: RPM, MAP, pedal, gear, ignition and lambda; below them CLT, IAT, the gear indicator (`4ª•  [5ª•]`: the shown gear in brackets, a dot when a gear holds data) and the analysed RPM band.
+- **Top bar** — two lines: RPM, MAP, pedal, gear, ignition and lambda; below them CLT, IAT, the inclination box and two select fields: `Marcha` (`5ª • ▾`: the shown gear, a dot when it holds data) and `Faixa` (`3000-3200 • ▾`: the shown RPM band, a dot when it holds data of the shown gear). **↑ / ↓** move the focus between `Marcha`, `Faixa` and the scenario columns (**← / →** also move between the two fields) and **Enter** opens the focused field's list (**↑ / ↓** move, **Enter** chooses, **Esc** cancels; the analysis keeps running underneath).
 - **Gears** — one configured gear is shown at a time.
-  - It follows the engaged gear whenever it changes to a configured one; **←** / **→** switch to the other configured gear (to review it while stopped) until the next gear change.
-  - Sampling always goes to the engaged gear, whatever is shown; the percentage differences and the best column are computed inside each gear.
-- **Columns** — one per offset tried in the shown gear, in ascending order.
+  - It follows the engaged gear whenever it changes to a configured one; a gear chosen in the `Marcha` list (to review it while stopped) lasts until the next gear change.
+  - The shown RPM band works the same way: it follows the RPM into each new band, and a band chosen in the `Faixa` list lasts until the RPM moves to another band.
+  - Sampling always goes to the engaged gear, whatever is shown; the percentage differences and the best column are computed inside each gear and band.
+- **Columns** — one per offset tried in the shown gear and band, in ascending order.
   - Each shows the analysed time, mean ignition, mean injection time, mean MAP, mean pedal, mean lambda and the knock counter increase.
   - For injection time, MAP and pedal it also shows the percentage difference to the best value of that sensor.
   - The column with the lowest mean injection time (among columns with enough analysed time, at least two) gets a green border.
 - **What is analysed** — a telemetry set counts only when all of these hold:
-  - RPM is inside the band and the gear is one of the configured gears
+  - RPM is inside the range (in one of its bands) and the gear is one of the configured gears
   - the lambda loop is closed (1 or 2), the analysis is not paused and the settle time has passed
   - with `gyro.port` set: the inclinometer is zeroed and sending, and `|pitch|` is within `ignition_tuning.max_tilt_deg`
 - **Status** (top right, first one that applies):
@@ -329,10 +334,10 @@ Built to be used while driving, with almost no looking: the driver holds a stead
   | `FORA DA FAIXA` | RPM, gear or lambda loop outside the conditions |
   | `ANALISANDO` | sampling |
 
-- **Pause and discard** — **Space** pauses and resumes (for a hill ahead). **X** discards the worst column of the shown gear (highest mean injection time among the comparable ones) to clean up the comparison; it never discards the column of the current offset and does not touch the ECU map.
+- **Pause and discard** — **Space** pauses and resumes (for a hill ahead). To clean up the comparison, press **↓** until the columns have the focus, select a column with **← / →** (it gets a white border) and press **Delete**: a dialog asks to confirm (**Enter** yes, **Esc** no). Any column can be discarded, the current one and the ones with too little time included; the ECU map is not touched and the offset stays.
 - **Cues** — configurable sounds confirm a write, a pause / resume, a discard and a column that gathered enough time.
 - **Results file** — every analysis run is saved as `ignition_results_YYYYMMDD_HHMMSS.csv` in `datalog.path`.
-  - One row per gear and offset: statistics, percentage differences, best, and `Discarded = 1` for the scenarios dropped with **X**.
+  - One row per gear, RPM band and offset (`RPM min` / `RPM max` hold the bounds of the row's band; rows are ordered by gear, band, offset): statistics, percentage differences, best, and `Discarded = 1` for the scenarios dropped with **Delete**.
   - It is rewritten at most every 5 seconds while results change, and when leaving the screen, on reset and when the app closes.
   - **R** closes the file; the next valid sample starts a new one.
 
@@ -357,12 +362,14 @@ Built to be used while driving, with almost no looking: the driver holds a stead
 | **O** | VE Calibration | Send `LAMBDA_LOOP_OPEN` to the ECU + play sound |
 | **P** | VE Calibration | Send `LAMBDA_LOOP_CLOSE` to the ECU + play sound |
 | **R** | VE Calibration | Reset all VE cells to the ECU values |
-| **↑ / ↓** | Ignition Tuning | Raise / lower the advance offset by 1° (held keys act once) |
-| **← / →** | Ignition Tuning | Show the previous / next configured gear (until the engaged gear changes) |
+| **[ / ]** | Ignition Tuning | Raise / lower the advance offset by 1° (held keys act once) |
+| **↑ / ↓** | Ignition Tuning | Move the focus between `Marcha`, `Faixa` and the scenario columns |
+| **← / →** | Ignition Tuning | Move between `Marcha` and `Faixa`; with the columns focused, select the previous / next column |
+| **Enter** | Ignition Tuning | Open the list of the focused field (gear or RPM band) |
 | **Space** | Ignition Tuning | Pause / resume the analysis |
-| **X** | Ignition Tuning | Discard the worst scenario of the shown gear (not the current one); changes no map value |
+| **Delete** | Ignition Tuning | With a column selected: ask to discard its scenario (**Enter** yes, **Esc** no); changes no map value |
 | **G** | Ignition Tuning | Zero the inclinometer (`#Z`): the current position becomes level |
-| **R** | Ignition Tuning | Offset back to 0, original ignition map written back, every gear cleared, results file closed |
+| **R** | Ignition Tuning | Offset back to 0, original ignition map written back, every gear and band cleared, results file closed |
 
 ---
 

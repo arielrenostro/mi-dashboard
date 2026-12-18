@@ -23,7 +23,7 @@ _DIFF_SIGNALS = (Signal.INJ_PULSE, Signal.MAP, Signal.PEDAL)
 
 class IgnitionResultsLog:
     """
-    Keeps a CSV snapshot of one analysis run (every gear and offset, discarded scenarios included) in the
+    Keeps a CSV snapshot of one analysis run (every gear, RPM band and offset, discarded scenarios included) in the
     datalog directory. A run starts with its first accepted sample and ends with `end_run()`. Every write
     replaces the whole file; a failed write is logged and never raised.
     """
@@ -97,15 +97,16 @@ class IgnitionResultsLog:
     def _rows(self) -> list:
         analysis = self._analysis
         discarded = analysis.discarded()
-        gears = sorted(set(analysis.gears_with_data()) | {s.gear for s in discarded})
-        scenarios = [s for gear in gears for s in analysis.scenarios(gear)] + discarded
-        scenarios.sort(key=lambda s: (s.gear, s.offset, s.discarded))  # stable: discards keep their order
+        keys = {(gear, band) for gear in analysis.gears_with_data() for band in analysis.bands_with_data(gear)}
+        keys |= {(s.gear, s.band) for s in discarded}
+        scenarios = [s for gear, band in sorted(keys) for s in analysis.scenarios(gear, band)] + discarded
+        # Stable: discards keep their order. Each row carries the bounds of its own band.
+        scenarios.sort(key=lambda s: (s.gear, s.band, s.offset, s.discarded))
         return [self._row(s) for s in scenarios]
 
     def _row(self, s: ScenarioStats) -> list:
-        analysis = self._analysis
         diffs = [self._diff(s, signal) for signal in _DIFF_SIGNALS]
-        return [s.gear, s.offset, analysis.rpm_min, analysis.rpm_max, f"{s.time_s:.1f}", s.samples,
+        return [s.gear, s.offset, s.rpm_min, s.rpm_max, f"{s.time_s:.1f}", s.samples,
                 f"{s.inj_pulse:.2f}", f"{s.map:.1f}", f"{s.pedal:.1f}", f"{s.lambda_:.3f}", f"{s.ign:.1f}",
                 s.knock, int(s.eligible), *diffs, int(s.is_best), int(s.discarded)]
 

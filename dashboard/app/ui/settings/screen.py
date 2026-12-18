@@ -74,6 +74,7 @@ NUMBER_ROWS = (
     NumberRow("ignition_tuning", "max_tilt_deg", "Inclinação máxima", 0.5, 0.5, 20, "°", decimals=1),
     NumberRow("ignition_tuning", "rpm_min", "RPM mínimo", 100, 500, lambda c: c.ignition_tuning.rpm_max, " rpm"),
     NumberRow("ignition_tuning", "rpm_max", "RPM máximo", 100, lambda c: c.ignition_tuning.rpm_min, 9000, " rpm"),
+    NumberRow("ignition_tuning", "rpm_step", "Passo de RPM", 50, 50, 1000, " rpm"),
     NumberRow("ignition_tuning", "settle_seconds", "Estabilização", 1, 0, 60, " s"),
     NumberRow("ignition_tuning", "min_scenario_seconds", "Tempo mínimo do cenário", 5, 5, 600, " s"),
 )
