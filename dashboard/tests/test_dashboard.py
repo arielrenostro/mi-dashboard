@@ -1,6 +1,7 @@
 """Spec: openspec/specs/dashboard."""
 from unittest.mock import Mock
 
+import pyqtgraph as pg
 import pytest
 from PyQt6.QtCore import Qt
 
@@ -185,6 +186,25 @@ def test_first_occurrence_is_used_when_extremes_repeat(dashboard):
     dashboard.update_graph()
 
     assert dashboard.peak_markers[Signal.RPM].data["x"].tolist() == [1]
+
+
+def test_every_signal_view_follows_the_geometry_of_its_own_plot(dashboard, qapp):
+    """Requirement: Graph groups. Regression: the per-signal views of every plot used the geometry of the
+    last plot, so all but the last plot were drawn in a stale rectangle (curves out of place or invisible)."""
+    dashboard.resize(1200, 900)
+    dashboard.show()
+    for _ in range(3):
+        qapp.processEvents()
+
+    plots = [dashboard.layout.itemAt(i).widget() for i in range(dashboard.layout.count())]
+    plots = [p for p in plots if isinstance(p, pg.PlotWidget)]
+    assert len(plots) == len(GRAPHS)
+    for plot, group in zip(plots, GRAPHS):
+        base = plot.getPlotItem().getViewBox()
+        views = [v for v in plot.scene().items() if isinstance(v, pg.ViewBox) and v is not base]
+        assert len(views) == len(group)
+        for view in views:
+            assert view.sceneBoundingRect().getRect() == pytest.approx(base.sceneBoundingRect().getRect(), abs=1)
 
 
 # ------------------------------------------------------------------------- keys

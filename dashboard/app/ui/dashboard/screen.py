@@ -106,13 +106,14 @@ class DashboardScreen(Screen):
                 view_box.setXLink(base_view)
                 view_box.setYRange(min_, max_)
 
-                def make_update(vb):
+                def make_update(vb, base):
+                    # base is bound here, not read from the loop: every plot must follow its own base view
                     def update():
-                        vb.setGeometry(base_view.sceneBoundingRect())
+                        vb.setGeometry(base.sceneBoundingRect())
 
                     return update
 
-                update_fn = make_update(view_box)
+                update_fn = make_update(view_box, base_view)
                 base_view.sigResized.connect(update_fn)
                 update_fn()
 
