@@ -65,5 +65,8 @@
     "pause_sound": "resources/open.wav",
     "resume_sound": "resources/closed.wav",
     "discard_sound": "resources/open.wav"
+  },
+  "gyro": {
+    "port": "/dev/ttyS1"
   }
 }
