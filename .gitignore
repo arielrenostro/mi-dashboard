@@ -177,6 +177,12 @@ cython_debug/
 .idea/
 
 config.*.json
+# the shared mock setup is versioned (replays dashboard/tests/data/mock_log_stream.csv)
+!dashboard/config.mock.json
+
+# datalogs written while running with the mock config (the folder itself is kept)
+dashboard/datalog-mock/*
+!dashboard/datalog-mock/.gitkeep
 
 datalog/**
 # Local WSL test environment

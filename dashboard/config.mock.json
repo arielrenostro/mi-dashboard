@@ -1,0 +1,69 @@
+{
+  "alarm": {
+    "sound": "resources/alarm.wav"
+  },
+  "ve_calibration": {
+    "ve_sound": "resources/papaleguas.mp3",
+    "closed_sound": "resources/closed.wav",
+    "open_sound": "resources/open.wav"
+  },
+  "connection": {
+    "mock": "tests/data/mock_log_stream.csv",
+    "mock_skip_lines": 0,
+    "port": "COM1",
+    "baudrate": 115200
+  },
+  "datalog": {
+    "path": "datalog-mock"
+  },
+  "dashboard": {
+    "graph_x_size": 150,
+    "graph": [
+      [
+        "LAMBDA",
+        "LAMBDA_TARGET",
+        "FUEL_TRIM"
+      ],
+      [
+        "BOOST",
+        "BOOST_TARGET",
+        "MAP"
+      ],
+      [
+        "POWER",
+        "TORQUE"
+      ]
+    ],
+    "grid": [
+      [
+        "RPM",
+        "VSS",
+        "MAP",
+        "BOOST",
+        "CLT",
+        "IAT",
+        "POWER"
+      ],
+      [
+        "LAMBDA",
+        "LAMBDA_TARGET",
+        "FUEL_TRIM",
+        "OIL_PRESSURE",
+        "INJ_UTIL",
+        "IGN",
+        "TORQUE"
+      ]
+    ]
+  },
+  "ignition_tuning": {
+    "gears": [
+      4,
+      5
+    ],
+    "write_sound": "resources/papaleguas.mp3",
+    "ready_sound": "resources/closed.wav",
+    "pause_sound": "resources/open.wav",
+    "resume_sound": "resources/closed.wav",
+    "discard_sound": "resources/open.wav"
+  }
+}
